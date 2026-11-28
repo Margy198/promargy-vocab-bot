@@ -412,7 +412,9 @@ async function runStudent(body) {
         await store().setJSON(key(`topic:${pg.id}`), topic);
         rebuilt += 1;
         for (const l of norm.log) log.push(`«${title.slice(0, 40)}»: ${l}`);
-        topics.push({ id: pg.id, n: i + 1, emoji: topic.emoji, title, editedAt, createdAt, exercises: topic.exercises.length, withKey: topic.exercises.filter((e) => e.answers).length, theory: topic.sections.length > 0 });
+        // ic — число пунктов во всех упражнениях: по нему видно, что страница пополнилась
+        const ic = topic.exercises.reduce((a, e) => a + ((String(e.html).match(/<li>/g) || []).length || 1), 0);
+        topics.push({ id: pg.id, n: i + 1, emoji: topic.emoji, title, editedAt, createdAt, exercises: topic.exercises.length, withKey: topic.exercises.filter((e) => e.answers).length, theory: topic.sections.length > 0, ic });
       } catch (e) { log.push(`«${pg.title.slice(0, 40)}»: не прочитана — ${String((e && e.message) || e).slice(0, 120)}`); }
     }
     if (!topics.length) throw new Error("ни одна страница не прочиталась");
@@ -420,14 +422,24 @@ async function runStudent(body) {
     // и только про свежие материалы (созданы за последние 7 дней): старые страницы молча.
     const known = new Set([...(prev.topics || []).map((t) => t.id), ...(prev.seen || [])]);
     const fresh = Array.isArray(prev.topics) ? topics.filter((t) => !known.has(t.id) && t.createdAt && Date.now() - Date.parse(t.createdAt) < 7 * 24 * 3600 * 1000) : [];
+    // Пополнившиеся страницы: пунктов стало больше, чем было (сравниваем только внутри одной версии
+    // конвертера — prevById пуст после смены STU_VERSION, поэтому пересборка конвертером не шлет ложных
+    // уведомлений; у старых записей без ic первая сборка тоже молчит — только запоминает счет).
+    const grew = topics.filter((t) => {
+      if (fresh.some((f) => f.id === t.id) || t.skipped) return false;
+      const old = prevById.get(t.id);
+      return old && old.ic !== undefined && t.ic !== undefined && t.ic > old.ic;
+    }).map((t) => ({ id: t.id, title: t.title, added: t.ic - prevById.get(t.id).ic }));
     const seen = [...new Set([...known, ...topics.map((t) => t.id)])].slice(-400);
     await store().setJSON(key("index"), { v: STU_VERSION, builtAt: new Date().toISOString(), rootId, topics, seen });
-    if (fresh.length) {
+    if (fresh.length || grew.length) {
       // старое недоставленное уведомление (если есть) объединяем с новым
       let prevNote = null; try { prevNote = await store().get(key("notify"), { type: "json" }); } catch (e) { prevNote = null; }
-      const prevPages = prevNote && Array.isArray(prevNote.pages) ? prevNote.pages.filter((p) => !fresh.some((t) => t.id === p.id)) : [];
-      await store().setJSON(key("notify"), { at: new Date().toISOString(), pages: [...fresh.map((t) => ({ id: t.id, title: t.title })), ...prevPages].slice(0, 20) });
-      log.push(`новых заданий: ${fresh.length}`);
+      const cur = [...fresh.map((t) => ({ id: t.id, title: t.title })), ...grew.map((t) => ({ id: t.id, title: t.title, added: t.added }))];
+      const prevPages = prevNote && Array.isArray(prevNote.pages) ? prevNote.pages.filter((p) => !cur.some((t) => t.id === p.id)) : [];
+      await store().setJSON(key("notify"), { at: new Date().toISOString(), pages: [...cur, ...prevPages].slice(0, 20) });
+      if (fresh.length) log.push(`новых заданий: ${fresh.length}`);
+      if (grew.length) log.push(`пополнились: ${grew.map((t) => `«${t.title.slice(0, 30)}» (+${t.added})`).join(", ")}`);
     }
     // Доставка уведомления — отдельным шагом и с повтором: если в прошлый раз вебхук не ответил, пробуем снова
     await deliverStudentNotice(chatId, log);

@@ -12146,7 +12146,7 @@ async function notionReport() {
     const pending = notify && notify.pages && notify.pages.length ? ` · уведомление не доставлено (${notify.pages.length})` : "";
     return `• ${name}${gate} — ${state}${pending}`;
   }));
-  return head.join("\n") + rows.join("\n") + "\n\nУведомление «новое задание» уходит только когда при обновлении появилась страница, созданная за последние 7 дней, и ее не было в прошлом списке. Первая сборка — без уведомлений.";
+  return head.join("\n") + rows.join("\n") + "\n\nУведомление «новое задание» уходит, когда при обновлении появилась страница, созданная за последние 7 дней, которой не было в прошлом списке, или в уже известной странице стало больше пунктов упражнений. Первая сборка и пересборка после обновления конвертера — без уведомлений.";
 }
 async function readStuIndex(chatId) { try { const v = await courseStore().get(stuKey(chatId, "index"), { type: "json" }); return v && Array.isArray(v.topics) ? v : null; } catch (e) { return null; } }
 async function readStuLink(chatId) { try { return await courseStore().get(stuKey(chatId, "link"), { type: "json" }); } catch (e) { return null; } }
@@ -12168,8 +12168,13 @@ async function sendStudentTaskNotice(chatId) {
   if (!identity || (identity.approved === false && !identity.phrasesAccess)) return false;
   if (!(await readStuLink(chatId))) return false;
   const formal = !!identity.formal; const pages = note.pages.slice(0, 5);
-  const head = pages.length === 1 ? (formal ? "📒 У вас новое задание" : "📒 У тебя новое задание") : (formal ? `📒 У вас новые задания: ${note.pages.length}` : `📒 У тебя новые задания: ${note.pages.length}`);
-  const list = pages.map((p) => `• ${String(p.title || "").slice(0, 120)}`).join("\n") + (note.pages.length > pages.length ? "\n…" : "");
+  const newOnes = note.pages.filter((p) => !p.added); // added — страница не новая, в нее добавились упражнения
+  const head = !newOnes.length
+    ? (formal ? "📒 В ваших заданиях появились новые упражнения" : "📒 В твоих заданиях появились новые упражнения")
+    : newOnes.length === 1 && note.pages.length === 1 ? (formal ? "📒 У вас новое задание" : "📒 У тебя новое задание")
+    : (formal ? `📒 У вас новые задания: ${note.pages.length}` : `📒 У тебя новые задания: ${note.pages.length}`);
+  const plural = (n, f) => `${n} ${f[n % 10 === 1 && n % 100 !== 11 ? 0 : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 1 : 2]}`;
+  const list = pages.map((p) => `• ${String(p.title || "").slice(0, 120)}${p.added ? ` — еще ${plural(p.added, ["упражнение", "упражнения", "упражнений"])}` : ""}`).join("\n") + (note.pages.length > pages.length ? "\n…" : "");
   const tail = formal ? "Откройте «Учеба → Задания из Notion» в приложении." : "Открой «Учеба → Задания из Notion» в приложении.";
   const appUrl = miniAppUrl(chatId);
   const url = appUrl ? appUrl + (appUrl.includes("?") ? "&" : "?") + "page=study&go=mine" : "";
