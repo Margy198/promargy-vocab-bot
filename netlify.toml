@@ -8,3 +8,9 @@
 [functions."telegram-webhook"]
   # Контент курса для мини-приложения (data/course/*.json), читается через fs
   included_files = ["data/course/**", "data/interests/**"]
+
+# Service worker всегда свежий, иначе обновления приложения зависнут в кэше
+[[headers]]
+  for = "/app/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"

@@ -8749,6 +8749,32 @@ async function handleOpenApp(chatId) {
     reply_markup: { inline_keyboard: [[{ text: "Открыть тренажёр", web_app: { url } }]] },
   });
 }
+// Занятия без интернета: обычная ссылка для Safari/Chrome (внутри Telegram офлайн не работает —
+// мини-приложение каждый раз грузится из сети)
+async function handleOfflineApp(chatId) {
+  const url = miniAppUrl(chatId);
+  if (!url) {
+    await tg("sendMessage", { chat_id: chatId, text: "Не знаю адрес сайта (нет переменной URL/MINI_APP_URL в Netlify) — не могу собрать ссылку." });
+    return;
+  }
+  await tg("sendMessage", {
+    chat_id: chatId,
+    text: [
+      "📴 Занятия без интернета",
+      "",
+      "Внутри Telegram без сети приложение не откроется, зато в браузере — да:",
+      "",
+      "1. Открой эту ссылку в Safari или Chrome (не внутри Telegram):",
+      url,
+      "2. Подожди немного: темы и задания из Notion сохранятся на телефон сами.",
+      "3. В Safari нажми «Поделиться» → «На экран \"Домой\"» — появится значок Promargy.",
+      "",
+      "Теперь приложение открывается со значка даже без интернета. Прогресс копится на телефоне и отправится, когда появится сеть.",
+      "Открывай приложение с интернетом хотя бы раз в пару недель — подтянутся новые задания. Если оно попросит подтвердить, кто ты, — пришли /offline ещё раз и открой новую ссылку.",
+    ].join("\n"),
+    disable_web_page_preview: true,
+  });
+}
 async function handleAppRelogin(chatId) {
   const url = miniAppUrl(chatId);
   if (!url) return handleOpenApp(chatId);
@@ -11677,6 +11703,7 @@ async function handleMessage(message) {
   }
   if (/^\/recall(@\w+)?$/i.test(text)) return handleRecallToggle(chatId);
   if (text === BTN_APP || /^\/app(@\w+)?$/i.test(text)) return handleOpenApp(chatId);
+  if (/^\/offline(@\w+)?$/i.test(text) || /^офлайн$/i.test(text.trim())) return handleOfflineApp(chatId);
   if (text === "/help") return handleHelp(chatId);
   if (/^\/(guide|instruction|instrauction)(@\w+)?$/i.test(text)) return handleGuide(chatId);
   if (/^\/delete(@\w+)?\s*/i.test(text)) {

@@ -6,6 +6,8 @@
 <title>Promargy</title>
 <meta name="description" content="Мини-приложение тренажёра Promargy: прогресс, словарь, лига, блиц, настройки." />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700&family=Nunito+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
 <script>
 // Параметры запуска Telegram приходят в адресе (#tgWebAppData=…), но официальный скрипт
@@ -418,11 +420,47 @@
 
   // ---------- API ----------
   // Любая ошибка сети/сервера превращается в {ok:false, error, detail}, чтобы экран показал причину, а не висел
+  // ---------- Офлайн: страница из service worker, прогресс — в очередь до появления сети ----------
+  try { if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {}); } catch (e) {}
+  // Действия, которые можно отложить и дослать, когда появится интернет
+  const OFFQ_ACTIONS = { posSet: 1, courseSet: 1, courseTrack: 1, noteAdd: 1, activity: 1, startLesson: 1 };
+  const offqKey = () => `cache:${(tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id) || "demo"}:offq`;
+  function offqPush(action, extra) {
+    try {
+      let q = JSON.parse(localStorage.getItem(offqKey()) || "[]");
+      if (action === "posSet") q = q.filter((x) => !(x.action === "posSet" && x.extra && extra && x.extra.id === extra.id)); // важна только последняя позиция темы
+      q.push({ action, extra: extra || {}, at: Date.now() });
+      while (q.length > 200) q.shift();
+      localStorage.setItem(offqKey(), JSON.stringify(q));
+    } catch (e) {}
+  }
+  async function offqFlush() {
+    if (DEMO || offqFlush.busy) return;
+    let q; try { q = JSON.parse(localStorage.getItem(offqKey()) || "[]"); } catch (e) { q = []; }
+    if (!q.length) return;
+    offqFlush.busy = true;
+    try {
+      while (q.length) {
+        const it = q[0];
+        let r;
+        try { r = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ initData, appToken, action: it.action }, it.extra)) }); }
+        catch (e) { break; } // сети все еще нет — попробуем позже
+        if (!r.ok && r.status >= 500) break;
+        q.shift();
+        try { localStorage.setItem(offqKey(), JSON.stringify(q)); } catch (e) {}
+      }
+    } finally { offqFlush.busy = false; }
+  }
+  window.addEventListener("online", () => setTimeout(offqFlush, 1200));
+
   async function api(action, extra) {
     if (DEMO) { try { return await demo(action, extra || {}); } catch (e) { return { ok: false, error: "demo", detail: String(e && e.message || e) }; } }
     let r;
     try { r = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ initData, appToken, action }, extra || {})) }); }
-    catch (e) { return { ok: false, error: "network", detail: String(e && e.message || e) }; }
+    catch (e) {
+      if (OFFQ_ACTIONS[action]) { offqPush(action, extra); return { ok: false, error: "network", queued: true }; }
+      return { ok: false, error: "network", detail: String(e && e.message || e) };
+    }
     const text = await r.text();
     try { return JSON.parse(text); } catch (e) { return { ok: false, error: "http_" + r.status, detail: text.slice(0, 200) }; }
   }
@@ -971,9 +1009,25 @@
     lsSet(ck("topics"), list);
   }
   state.offline = false;
+  // Скачиваем задания ученика из Notion заранее, чтобы они открывались без интернета
+  async function prefetchMine() {
+    if (DEMO || prefetchMine.busy) return; prefetchMine.busy = true;
+    try {
+      const cat = ((state.course && state.course.categories) || []).find((x) => x.key === "mine");
+      const built = state.course && state.course.mine && state.course.mine.builtAt ? Date.parse(state.course.mine.builtAt) : 0;
+      for (const t of ((cat && cat.topics) || []).slice(0, 25)) {
+        const c = cacheGet(`topic:${t.id}`);
+        if (c && c.at > built && c.v && c.v.topic && c.v.topic.drills) continue; // свежая копия уже есть
+        const r = await api("topic", { id: t.id });
+        if (r && r.ok) cacheTopic(t.id, { topic: r.topic, progress: r.progress, notes: r.notes || [] });
+        else break;
+        await new Promise((res) => setTimeout(res, 700));
+      }
+    } catch (e) {} finally { prefetchMine.busy = false; }
+  }
   async function loadCourse() {
     const c = await api("course");
-    if (c && c.ok) { state.course = c; state.courseError = null; state.offline = false; cacheSet("course", c); }
+    if (c && c.ok) { state.course = c; state.courseError = null; state.offline = false; cacheSet("course", c); setTimeout(prefetchMine, 2500); }
     else if (cached("course")) { state.course = cached("course"); state.courseError = null; state.offline = true; }
     else state.courseError = DEMO ? `Это просмотр в обычном браузере — курс открывается только внутри Telegram, из бота. (${tgDiag()})` : (c && c.error ? c.error : "unknown") + (c && c.detail ? ": " + c.detail : "");
     return state.course;
@@ -1555,8 +1609,15 @@
     const tr = $("#t-reset"); if (tr) tr.addEventListener("click", async () => { const r = await api("courseSet", { id, status: "started" }); const r2 = await api("courseSet", { id, status: "reset" }); if (r2 && r2.ok) { state.course = r2; lsSet(readKey(id), []); toast("Прогресс темы сброшен"); openTopic(id); } });
   }
   const lessonKey = (l) => l.kind + (l.idx !== undefined ? ":" + l.idx : "") + (l.sidx !== undefined ? ":" + l.sidx : "");
+  function markLocalDone(id) {
+    const c = state.course; if (!c) return;
+    for (const grp of [...(c.levels || []), ...(c.categories || [])]) for (const t of grp.topics || []) if (t.id === id) t.status = "done";
+    if (state.topicProgress) state.topicProgress.status = "done"; else state.topicProgress = { status: "done" };
+    cacheSet("course", c);
+  }
   async function markDone(id) {
     const r = await api("courseSet", { id, status: "done" });
+    if (r && !r.ok && r.queued) { markLocalDone(id); haptic("medium"); toast("Тема пройдена ✓ Отправлю, когда появится интернет"); go("topic", { id }); return; }
     if (r && r.ok) { state.course = r; cacheSet("course", r); haptic("medium"); const hwDone = (r.homeworkDone && r.homeworkDone.length) || (state.course.homework && state.course.homework.items.some((h) => h.topicId === id && h.status === "done" && h.doneAt && Date.now() - Date.parse(h.doneAt) < 60000)); toast(hwDone ? `Домашка сдана! ${r.awardedXp ? `+${r.awardedXp} XP ` : ""}🎉` : r.awardedXp ? `Тема пройдена! +${r.awardedXp} XP 🎉` : "Тема пройдена ✓"); if (state.me) state.me.xp += r.awardedXp || 0; go("topic", { id }); }
   }
   function openLesson(i) {
@@ -2378,6 +2439,7 @@
       return;
     }
     state.me = d; state.gender = d.user.gender; if (!DEMO) cacheSet("me", d);
+    setTimeout(offqFlush, 2000);
     if (startedFromCache) {
       renderProgress(d);
       // Обновляем курс в фоне (прогресс мог измениться в чате)
