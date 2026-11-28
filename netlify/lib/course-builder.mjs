@@ -228,8 +228,10 @@ export function isTranslationItem(qText, keyText) {
   const q = String(qText || ""), k = String(keyText || "");
   return !/_{2,}|…|\.\.\./.test(q) && letters(q, /[A-Za-z]/g) === 0 && (q.match(/[А-Яа-я]{2,}/g) || []).length >= 3 && (k.match(/[A-Za-z']{2,}/g) || []).length >= 3;
 }
+// Перевод (RU → EN) снова берем — с полем для ввода (решение Маргариты 28.11.2026). Не берем только устные задания.
+export function isOralExercise(ex) { return ORAL_TITLE_RX.test(stripTags(ex.title || "")); }
 export function dropTranslation(exercises) {
-  const kept = exercises.filter((e) => !isTranslationExercise(e));
+  const kept = exercises.filter((e) => !isOralExercise(e));
   return { exercises: kept, dropped: exercises.length - kept.length };
 }
 

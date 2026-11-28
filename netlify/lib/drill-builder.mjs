@@ -1189,6 +1189,26 @@ function typeDrill(base, key, blanks) {
   return { ...base, type: "type", answer: eng[0], accept: [...new Set(eng)] };
 }
 
+// Пункт перевода: русское предложение → поле для ввода. Ключ: «I have known him since 2018. - пояснение»,
+// варианты «(также: …)», «(или: …)», «A / B» — все засчитываются.
+export function translationDrill(d, aHtml) {
+  let t = htmlToText(aHtml).replace(/\s+/g, " ").trim();
+  const alts = [];
+  t = t.replace(/\s*\((?:также|или|тоже|допустимо и|допустимо)[:\s]+([^()]*)\)/gi, (m, x) => { if (!/[а-яё]/i.test(x)) alts.push(x.trim()); return ""; });
+  let note = "";
+  const nm = t.match(/^(.*?[A-Za-z0-9'’".!?)])\s+[—–-]\s+(.*[а-яё].*)$/i);
+  if (nm) { t = nm[1].trim(); note = nm[2].trim(); }
+  t = t.replace(/\s*\([^()]*[а-яё][^()]*\)\s*/gi, " ").trim();
+  // «by (The samples were analysed by the team)»: короткий ответ + пример в скобках — пример в пояснение
+  { const em = t.match(/^([^()]{1,30}?)\s*\(([^()]+)\)\s*$/); if (em && em[1].trim().split(/\s+/).length <= 3) { t = em[1].trim(); note = note || em[2].trim(); } }
+  const mains = t.split(/\s+\/\s+(?=[A-Z])/).map((x) => x.trim()).filter(Boolean);
+  if (!mains.length || /[а-яё]/i.test(mains[0]) || !/[A-Za-z]/.test(mains[0])) return null;
+  // «допустимо и by now» — кусок, а не предложение: в пояснение, не в ответы
+  const full = alts.filter((x) => x.split(/\s+/).length >= 3);
+  const { options, tiles, traps, end, correct, answer, accept, full: _f, src, ...rest } = d;
+  return { ...rest, type: "type", mode: "translate", src: "translate", answer: mains[0], accept: [...new Set([...mains, ...full])], note: note || d.note || "" };
+}
+
 // Диалог / связный текст с пропусками «____ (1)» и ключом-списком:
 // каждый пропуск → отдельный пункт: строка диалога, где этот пропуск открыт,
 // а остальные пропуски строки уже заполнены ответами из ключа.
@@ -1257,8 +1277,11 @@ export function buildTopicDrills(topic) {
       if (!htmlToText(as[i])) continue;
       const dd = buildDrill(ex, i, qs[i], as[i], meta);
       const d = Array.isArray(dd) ? dd[0] : dd;
-      // перевод в приложение не берем — ни упражнением, ни отдельным пунктом
-      if (d.mode === "translate" || (!d.open && isTranslationItem(htmlToText(qs[i]), htmlToText(as[i])))) { stats.translation = (stats.translation || 0) + 1; continue; }
+      // перевод RU → EN: ученик печатает предложение сам, ответ сверяется с ключом (решение Маргариты 28.11)
+      if (d.mode === "translate" || (!d.open && isTranslationItem(htmlToText(qs[i]), htmlToText(as[i])))) {
+        const t = translationDrill(d, as[i]);
+        if (t) { drills.push(t); stats.items++; stats.type++; stats.translation = (stats.translation || 0) + 1; continue; }
+      }
       for (const x of Array.isArray(dd) ? dd : [dd]) { drills.push(x); stats.items++; stats[x.type]++; }
     }
     // Короткий ответ, который иначе пришлось бы печатать (транскрипция «при», буква «к», слово): варианты — ответы
@@ -1270,7 +1293,7 @@ export function buildTopicDrills(topic) {
       const script = (x) => (/[А-Яа-яЁё]/.test(x) ? "cyr" : "lat");
       const poolAll = [...new Set(own.map(ansOf).filter(short).map((x) => x.replace(/^\(?[а-яa-z]\)\s*/i, "").toLowerCase()))];
       if (poolAll.length >= 3) own.forEach((d, idx) => {
-        if (d.src === "typed" || d.mode === "fix" || (countBlanks(d.q) >= 2 && /\//.test(String(parseKey(d.key).main || ""))) || !((d.type === "type") || (d.type === "recall" && !d.open))) return;
+        if (d.src === "typed" || d.mode === "translate" || d.mode === "fix" || (countBlanks(d.q) >= 2 && /\//.test(String(parseKey(d.key).main || ""))) || !((d.type === "type") || (d.type === "recall" && !d.open))) return;
         const ans = ansOf(d); if (!short(ans)) return;
         const pool = poolAll.filter((x) => script(x) === script(ans)); if (pool.length < 3) return;
         const okSet = new Set([ans, ...(parseKey(d.key).alts || [])].map((x) => x.toLowerCase()));

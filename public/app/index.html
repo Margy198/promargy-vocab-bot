@@ -1824,17 +1824,20 @@
   const drillsOfEx = (t, n) => (t.drills || []).filter((d) => d.ex === n);
   function seedOf(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
   function shuffled(arr, seed) { const a = arr.slice(); let x = seed || 1; for (let i = a.length - 1; i > 0; i--) { x = (Math.imul(x, 1103515245) + 12345) >>> 0; const j = x % (i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; }
-  const normAns = (x) => String(x || "").toLowerCase().replace(/[’‘]/g, "'").replace(/[.!?,;:"«»—–]+/g, " ").replace(/\s+/g, " ").trim();
-  const DRILL_TASK = { fix: "Исправь ошибку — собери верное предложение", translate: "Переведи — собери из слов", transform: "Собери ответ из слов", fill: "Вставь пропуск — собери предложение" };
+  // don't = do not, I'm = I am и т. п.: при сверке с ключом сокращения не считаем ошибкой
+  const unContract = (x) => x.replace(/\bcan't\b|\bcannot\b/g, "can not").replace(/\bwon't\b/g, "will not").replace(/\bshan't\b/g, "shall not").replace(/n't\b/g, " not")
+    .replace(/'m\b/g, " am").replace(/'re\b/g, " are").replace(/'ve\b/g, " have").replace(/'ll\b/g, " will");
+  const normAns = (x) => unContract(String(x || "").toLowerCase().replace(/[’‘]/g, "'")).replace(/[.!?,;:"«»—–]+/g, " ").replace(/\s+/g, " ").trim();
+  const DRILL_TASK = { fix: "Исправь ошибку — собери верное предложение", translate: "Переведи на английский", transform: "Собери ответ из слов", fill: "Вставь пропуск — собери предложение" };
   function drillReset(st) { st.picked = null; st.built = []; st.sel = []; st.checked = false; st.shown = false; st.result = null; st.typed = ""; }
   function drillPool(d) { return shuffled(d.tiles.concat(d.traps || []).map((w, k) => ({ w, k })), seedOf(d.id)); }
-  function drillCorrectText(d) { return d.type === "choice" ? d.options[d.correct] : d.type === "pick" ? d.correct.map((k) => d.options[k]).join(" / ") : d.type === "build" ? (d.full || d.answer) : d.type === "type" ? (d.full || d.accept.join(" / ")) : ""; }
+  function drillCorrectText(d) { return d.type === "choice" ? d.options[d.correct] : d.type === "pick" ? d.correct.map((k) => d.options[k]).join(" / ") : d.type === "build" ? (d.full || d.answer) : d.type === "type" ? (d.full || (d.mode === "translate" ? d.accept[0] + (d.accept.length > 1 ? ` (также: ${d.accept.slice(1).join(" / ")})` : "") : d.accept.join(" / "))) : ""; }
   function drillHtml(d, st, e, counter) {
     if (DEMO) window.__curDrill = d;
     // «Вспоминать самой» действует только на слова в боте: задания из Notion и курса всегда с кнопками
     const recall = d.type === "recall";
     // название упражнения Марго — это и есть задание («Вставь should или shouldn't»), его не подменяем
-    const taskLine = d.task || (d.type === "build" ? (DRILL_TASK[d.mode] || "Собери из слов") : "");
+    const taskLine = d.task || (d.type === "build" ? (DRILL_TASK[d.mode] || "Собери из слов") : d.mode === "translate" ? "Переведи на английский" : "");
     const lead = ((state.topic && state.topic.drillLeads) || {})[d.ex];
     const head = `<div class="card ex"><div class="muted" style="margin-bottom:6px">${esc(counter)}${/^Задание /.test(counter) ? "" : ` · ${esc(taskLine)}`}</div>${lead ? `<div class="content" style="font-size:14px;color:var(--text-2);margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--line)">${lead}</div>` : ""}<div class="content" style="font-size:18px">${d.q}</div>${d.tr ? `<div class="muted" style="margin-top:4px;font-size:14px">${esc(d.tr)}</div>` : ""}${d.rd ? `<div class="muted" style="margin-top:2px;font-size:14px">🔊 ${esc(d.rd)}</div>` : ""}</div>`;
     const explain = () => { if (d.note) return ""; try { return explainHtml(e, { q: d.q, a: d.key }, lead); } catch (err) { return ""; } };
@@ -1853,7 +1856,10 @@
     }
     let body = "";
     if (d.type === "type") {
-      body = `<input class="tl-input" id="dr-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${tv("Твой ответ", "Ваш ответ")}" value="${esc(st.typed)}" ${st.checked ? "disabled" : ""}>
+      body = d.mode === "translate"
+        ? `<textarea class="tl-input" id="dr-input" rows="3" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" style="resize:vertical;min-height:72px;font:inherit" placeholder="${tv("Напиши перевод", "Напишите перевод")}" ${st.checked ? "disabled" : ""}>${esc(st.typed)}</textarea>
+        ${!st.checked ? `<div class="navbtns"><button class="btn" id="dr-giveup">Не знаю</button><button class="btn primary" id="dr-tcheck">Проверить</button></div>` : ""}`
+        : `<input class="tl-input" id="dr-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${tv("Твой ответ", "Ваш ответ")}" value="${esc(st.typed)}" ${st.checked ? "disabled" : ""}>
         ${!st.checked ? `<div class="navbtns"><button class="btn" id="dr-giveup">Не знаю</button><button class="btn primary" id="dr-tcheck">Проверить</button></div>` : ""}`;
     } else if (d.type === "choice") {
       const order = shuffled(d.options.map((_, k) => k), seedOf(d.id));
@@ -1879,7 +1885,7 @@
       const own = d.type === "type" && !ok && st.typed.trim() && !st.overruled;
       fb = `<div class="card" style="margin-top:14px;background:${ok ? "var(--ok-bg)" : "var(--bad-bg)"}"><div style="font-size:15px;font-weight:500;color:${ok ? "var(--ok-fg)" : "var(--bad-fg)"}">${ok ? "Верно!" : own ? "Сверь с ключом" : "Не совсем"}</div>
         ${!ok || d.type === "build" || (d.type === "type" && d.full) ? `<div style="margin-top:6px;font-size:16px">Правильно: <b>${esc(drillCorrectText(d))}</b></div>` : ""}
-        ${d.type === "type" && d.full && !ok ? `<div class="muted" style="margin-top:4px;font-size:14px">В пропуск: ${esc(d.accept.join(" / "))}</div>` : ""}${note}</div>${ok ? "" : explain()}
+        ${d.type === "type" && d.full && !ok ? `<div class="muted" style="margin-top:4px;font-size:14px">В пропуск: ${esc(d.accept.join(" / "))}</div>` : ""}${d.mode === "translate" && st.typed && st.typed.trim() ? `<div class="muted" style="margin-top:4px;font-size:14px">${tv("Твой", "Ваш")} ответ: ${esc(st.typed.trim())}</div>` : ""}${note}</div>${ok ? "" : explain()}
         <div class="navbtns">${own ? `<button class="btn" id="dr-own">У меня то же самое ✓</button>` : ""}${!ok ? `<button class="btn" id="dr-note">📝 В заметки</button>` : ""}<button class="btn primary" id="dr-next">Дальше</button></div>`;
     }
     return head + body + fb;
