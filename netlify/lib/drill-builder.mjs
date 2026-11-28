@@ -72,10 +72,13 @@ export function splitItems(html) {
 
 // Разбор пункта ключа
 export function parseKey(aHtml) {
+  // чтение русскими буквами в ключе «chaud [иль фе шо]» — запоминаем (покажем после ответа) и вырезаем из разбора
+  let keyRd = "";
+  { const m = String(aHtml || "").match(/\\?\[([а-яё][^\]]{0,120}?)\\?\]/i); if (m) keyRd = m[1].trim(); }
   const raw = String(aHtml || "").replace(/\s*\\?\[(?=[^\]]*[а-яё])[^\]]*\\?\]/gi, "");
   const text = htmlToText(raw);
   const bolds = [...raw.matchAll(/<b>([\s\S]*?)<\/b>/g)].map((m) => htmlToText(m[1])).filter(Boolean);
-  const out = { raw, text, bolds, main: null, fix: null, noError: false, both: false, note: "", alts: [] };
+  const out = { raw, text, bolds, main: null, fix: null, noError: false, both: false, note: "", alts: [], rd: keyRd };
   out.both = /(^|[(\s—–-])оба(?=\s*($|[).,;:—–-]))|оба варианта|оба верн|\bboth\b|тоже верно|также верно|тоже можно|оба варианта/i.test(text);
   // ❌ неверно → ✅ верно
   if (/❌/.test(raw) && /✅/.test(raw)) {
@@ -818,7 +821,7 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
       }
     }
   }
-  const base = { id, ex: ex.n, i, task, q: cleanHtml(qHtml), key: cleanHtml(aHtml), note: key.note || "", ...(tr ? { tr } : {}), ...(rd ? { rd } : {}) };
+  const base = { id, ex: ex.n, i, task, q: cleanHtml(qHtml), key: cleanHtml(aHtml), note: key.note || "", ...(tr ? { tr } : {}), ...(rd ? { rd } : {}), ...(key.rd && key.rd !== rd ? { rdA: key.rd } : {}) };
   const blanks = countBlanks(qHtml);
   // «Ответь на вопрос» с ключом «No, I haven't. …»: главное — короткий ответ тем же вспомогательным, что в вопросе
   {
@@ -1268,9 +1271,14 @@ export function buildTopicDrills(topic) {
     // вводная часть упражнения (инструкция, текст про героя, банк слов) — показывается над каждым заданием,
     // иначе пункт вида «(Where) → …» нерешаем
     const cut = ex.html.search(/<ol[\s>]|<p>\s*(?:<[^>]+>)*\s*1\s*[.)]/);
-    const lead = cleanHtml((cut > 0 ? ex.html.slice(0, cut) : "").replace(/<\/p>\s*<p>/g, "<br>"));
+    let lead = cleanHtml((cut > 0 ? ex.html.slice(0, cut) : "").replace(/<\/p>\s*<p>/g, "<br>"));
+    // «Правило: …» — объяснение по теме упражнения: не показываем над заданием, а даем после неверного ответа
+    let exRule = "";
+    { const rm = htmlToText(lead).match(/Правило[:.]\s*([\s\S]{5,400})/i);
+      if (rm) { exRule = rm[1].trim(); lead = lead.replace(/<p>\s*(?:<[^>]+>\s*)*Правило[:.][\s\S]*?<\/p>/i, "").replace(/(?:<br\s*\/?\s*>)?\s*Правило[:.][\s\S]*$/i, ""); } }
     if (htmlToText(lead).length > 3 && !qs.some((q) => lead.includes(q))) leads[ex.n] = lead;
     meta.leadText = htmlToText(lead);
+    meta.exRule = exRule;
     const start = drills.length;
     for (let i = 0; i < qs.length; i++) {
       // творческие пункты («Имя, возраст, где живет») без ответа — пропускаем
@@ -1282,7 +1290,10 @@ export function buildTopicDrills(topic) {
         const t = translationDrill(d, as[i]);
         if (t) { drills.push(t); stats.items++; stats.type++; stats.translation = (stats.translation || 0) + 1; continue; }
       }
-      for (const x of Array.isArray(dd) ? dd : [dd]) { drills.push(x); stats.items++; stats[x.type]++; }
+      for (const x of Array.isArray(dd) ? dd : [dd]) {
+        if (meta.exRule && !x.note) x.note = meta.exRule; // пояснение по теме упражнения — когда у пункта нет своего
+        drills.push(x); stats.items++; stats[x.type]++;
+      }
     }
     // Короткий ответ, который иначе пришлось бы печатать (транскрипция «при», буква «к», слово): варианты — ответы
     // соседних пунктов того же упражнения. Маргарита: в каждом задании должен быть выбор кнопками.

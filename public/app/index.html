@@ -1714,7 +1714,12 @@
       for (const b of blocks) { const sc = pageScore + score(b.text); if (sc > bestScore) { bestScore = sc; best = c; bestBlock = b; } }
     }
     if (!cands.length) return leadRule();
-    if (!best || bestScore <= 0) { const first = cands[0]; if (!first) return leadRule(); const doc = new DOMParser().parseFromString(`<div>${first.html}</div>`, "text/html"); const p0 = doc.body.firstChild.querySelector("p, li"); best = first; bestBlock = p0 ? { text: p0.textContent, html: p0.outerHTML } : null; }
+    if (!best || bestScore <= 0) {
+      const lr = leadRule(); if (lr) return lr;
+      if (t.source === "notion-student") return ""; // пересказ всей темы вместо правила — хуже, чем ничего
+      const first = cands[0]; if (!first) return "";
+      const doc = new DOMParser().parseFromString(`<div>${first.html}</div>`, "text/html"); const p0 = doc.body.firstChild.querySelector("p, li"); best = first; bestBlock = p0 ? { text: p0.textContent, html: p0.outerHTML } : null;
+    }
     if (!bestBlock) return "";
     const lessons = lessonsOf(t); const li = best.kind === "theory" ? lessons.findIndex((l) => l.kind === "theory" && l.idx === best.idx) : lessons.findIndex((l) => l.kind === best.kind);
     // соседний блок после найденного (пример к правилу), если короткий
@@ -1945,7 +1950,7 @@
       // свой вариант не совпал с ключом: показываем ключ и даем засчитать, если по смыслу то же самое
       const own = d.type === "type" && !ok && st.typed.trim() && !st.overruled;
       fb = `<div class="card" style="margin-top:14px;background:${ok ? "var(--ok-bg)" : "var(--bad-bg)"}"><div style="font-size:15px;font-weight:500;color:${ok ? "var(--ok-fg)" : "var(--bad-fg)"}">${ok ? "Верно!" : own ? "Сверь с ключом" : "Не совсем"}</div>
-        ${!ok || d.type === "build" || (d.type === "type" && d.full) ? `<div style="margin-top:6px;font-size:16px">Правильно: <b>${esc(drillCorrectText(d))}</b></div>` : ""}
+        ${!ok || d.type === "build" || (d.type === "type" && d.full) ? `<div style="margin-top:6px;font-size:16px">Правильно: <b>${esc(drillCorrectText(d))}</b></div>` : ""}${d.rdA ? `<div class="muted" style="margin-top:4px;font-size:14px">🔊 ${esc(d.rdA)}</div>` : ""}
         ${d.type === "type" && d.full && !ok ? `<div class="muted" style="margin-top:4px;font-size:14px">В пропуск: ${esc(d.accept.join(" / "))}</div>` : ""}${d.mode === "translate" && st.typed && st.typed.trim() ? `<div class="muted" style="margin-top:4px;font-size:14px">${tv("Твой", "Ваш")} ответ: ${esc(st.typed.trim())}</div>` : ""}${note}</div>${ok ? "" : explain()}
         <div class="navbtns">${own ? `<button class="btn" id="dr-own">У меня то же самое ✓</button>` : ""}${!ok ? `<button class="btn" id="dr-note">📝 В заметки</button>` : ""}<button class="btn primary" id="dr-next">Дальше</button></div>`;
     }
