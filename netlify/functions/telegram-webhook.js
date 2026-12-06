@@ -12701,6 +12701,52 @@ async function addInterestWords(chatId, items) {
   return addWords(chatId, pairs.slice(0, 30));
 }
 
+// ---------- Проверка перевода ИИ (Gemini) ----------
+// Ключ — в переменной окружения AI_CHECK_KEY (Netlify). Ответ ИИ — совет под вариантом
+// из ключа Маргариты; ключ остается главным («ответ никогда не врет»).
+const AI_CHECK_MODEL = process.env.AI_CHECK_MODEL || "gemini-2.5-flash";
+async function aiCheckTranslate(chatId, body) {
+  const apiKey = process.env.AI_CHECK_KEY;
+  if (!apiKey) return { ok: false, error: "off" };
+  const src = String(body.src || "").slice(0, 400).trim();
+  const typed = String(body.typed || "").slice(0, 400).trim();
+  const accept = Array.isArray(body.accept) ? body.accept.map((x) => String(x).slice(0, 400)).filter(Boolean).slice(0, 6) : [];
+  if (!src || !typed || !accept.length) return { ok: false, error: "bad" };
+  let level = "";
+  try { level = (await readCourseProgress(chatId)).level || ""; } catch (e) {}
+  const sys = [
+    'Ты проверяешь перевод ученика на уроке иностранного языка. Отвечай всегда по-русски, без буквы "е" с точками.',
+    "Тебе дают: исходное предложение, эталонный перевод преподавателя (один или несколько допустимых через « | »), ответ ученика и его уровень.",
+    'Верни ТОЛЬКО JSON без текста вокруг: {"verdict":"ok"|"minor"|"wrong","comment":"...","better":["..."]}.',
+    "verdict ok — перевод передает смысл и грамматически верен, даже если словами отличается от эталона.",
+    "verdict minor — смысл передан, но есть заметная ошибка (грамматика, слово, порядок); в comment назови ее коротко и покажи исправление.",
+    "verdict wrong — смысл искажен, перевод не на том языке или это не перевод.",
+    "comment — одно-два коротких предложения. Не пересказывай эталон: ученик его уже видит. При verdict ok без замечаний comment пустой.",
+    "better — до двух более естественных или более богатых вариантов, ТОЛЬКО если перевод верный, но заметно проще уровня ученика; иначе пустой массив.",
+    "Не придирайся к регистру, пунктуации и стяжениям (I'm = I am).",
+  ].join("\n");
+  const userMsg = `Исходное предложение: ${src}\nЭталон преподавателя: ${accept.join(" | ")}\nОтвет ученика: ${typed}\nУровень ученика: ${level || "неизвестен"}`;
+  try {
+    const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 8500);
+    const gen = { temperature: 0.2, maxOutputTokens: 1000, responseMimeType: "application/json" };
+    if (/^gemini-2\.5/.test(AI_CHECK_MODEL)) gen.thinkingConfig = { thinkingBudget: 0 };
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${AI_CHECK_MODEL}:generateContent?key=${apiKey}`, {
+      method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal,
+      body: JSON.stringify({ system_instruction: { parts: [{ text: sys }] }, contents: [{ role: "user", parts: [{ text: userMsg }] }], generationConfig: gen }),
+    });
+    clearTimeout(tm);
+    if (!r.ok) return { ok: false, error: `ai_${r.status}` };
+    const data = await r.json();
+    const parts = (((data.candidates || [])[0] || {}).content || {}).parts || [];
+    const text = parts.map((p) => p.text || "").join("");
+    let out; try { out = JSON.parse(text); } catch (e) { return { ok: false, error: "parse" }; }
+    const verdict = ["ok", "minor", "wrong"].includes(out.verdict) ? out.verdict : "ok";
+    const comment = String(out.comment || "").slice(0, 400);
+    const better = Array.isArray(out.better) ? out.better.map((x) => String(x).slice(0, 200)).filter(Boolean).slice(0, 2) : [];
+    return { ok: true, verdict, comment, better };
+  } catch (e) { return { ok: false, error: "net" }; }
+}
+
 async function handleAppApi(body) {
   const user = verifyInitData(body.initData) || verifyAppToken(body.appToken);
   if (!user || !user.id) return appJson({ ok: false, error: "auth" }, 401);
@@ -12839,6 +12885,7 @@ async function handleAppApi(body) {
       // Задания ученика из Notion: привязать / отвязать может только преподаватель
       case "courseMistakes": return appJson(await saveMistakes(chatId, body));
       case "activity": return appJson(await saveActivity(chatId, body));
+      case "aiCheck": return appJson(await aiCheckTranslate(chatId, body));
       case "myMistakes": return appJson({ ok: true, ...(await myMistakesPayload(chatId)) });
       case "notionLink": {
         if (!(await isAdmin(chatId))) return appJson({ ok: false, error: "forbidden" }, 403);

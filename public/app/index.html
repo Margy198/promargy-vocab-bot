@@ -1895,7 +1895,15 @@
     .replace(/'m\b/g, " am").replace(/'re\b/g, " are").replace(/'ve\b/g, " have").replace(/'ll\b/g, " will");
   const normAns = (x) => unContract(String(x || "").toLowerCase().replace(/[’‘]/g, "'")).replace(/[.!?,;:"«»—–]+/g, " ").replace(/\s+/g, " ").trim();
   const DRILL_TASK = { fix: "Исправь ошибку — собери верное предложение", translate: "Переведи на английский", transform: "Собери ответ из слов", fill: "Вставь пропуск — собери предложение" };
-  function drillReset(st) { st.picked = null; st.built = []; st.sel = []; st.checked = false; st.shown = false; st.result = null; st.typed = ""; }
+  function drillReset(st) { st.picked = null; st.built = []; st.sel = []; st.checked = false; st.shown = false; st.result = null; st.typed = ""; st.ai = null; }
+  // Проверка перевода ИИ: совет под вариантом из ключа; ключ Маргариты остается главным
+  function drillAiStart(d, st) {
+    if (st.ai || DEMO || d.type !== "type" || d.mode !== "translate" || !st.typed.trim()) return;
+    st.ai = { loading: true };
+    api("aiCheck", { src: strip(d.q), accept: d.accept, typed: st.typed.trim() })
+      .then((r) => { st.ai = r && r.ok && r.verdict ? r : { off: true }; renderStudy(); })
+      .catch(() => { st.ai = { off: true }; renderStudy(); });
+  }
   function drillPool(d) { return shuffled(d.tiles.concat(d.traps || []).map((w, k) => ({ w, k })), seedOf(d.id)); }
   function drillCorrectText(d) { return d.type === "choice" ? d.options[d.correct] : d.type === "pick" ? d.correct.map((k) => d.options[k]).join(" / ") : d.type === "build" ? (d.full || d.answer) : d.type === "type" ? (d.full || (d.mode === "translate" ? d.accept[0] + (d.accept.length > 1 ? ` (также: ${d.accept.slice(1).join(" / ")})` : "") : d.accept.join(" / "))) : ""; }
   function drillHtml(d, st, e, counter) {
@@ -1951,9 +1959,20 @@
       const soft = d.type === "type" && d.mode === "translate" && !ok;
       // свой вариант не совпал с ключом: показываем ключ и даем засчитать, если по смыслу то же самое
       const own = d.type === "type" && !ok && !soft && st.typed.trim() && !st.overruled;
+      // блок проверки ИИ под переводом: подсказка, не приговор
+      let ai = "";
+      if (d.type === "type" && d.mode === "translate" && st.ai && !st.ai.off) {
+        if (st.ai.loading) ai = `<div class="muted" style="margin-top:8px;font-size:13px">🤖 ИИ смотрит перевод…</div>`;
+        else {
+          const v = st.ai.verdict === "ok" ? (ok ? "" : `✅ ${tv("Твой", "Ваш")} перевод тоже верный.`) : st.ai.verdict === "minor" ? "⚠️" : "✖️";
+          const line = [v, st.ai.comment ? esc(st.ai.comment) : ""].filter(Boolean).join(" ");
+          const extra = st.ai.better && st.ai.better.length ? `<div class="muted" style="margin-top:3px;font-size:14px">Можно сильнее: ${st.ai.better.map(esc).join(" · ")}</div>` : "";
+          if (line || extra) ai = `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)"><div class="muted" style="font-size:12px">🤖 Проверка ИИ — может ошибаться</div>${line ? `<div style="margin-top:3px;font-size:14px">${line}</div>` : ""}${extra}</div>`;
+        }
+      }
       fb = `<div class="card" style="margin-top:14px;background:${ok ? "var(--ok-bg)" : soft ? "var(--soft)" : "var(--bad-bg)"}"><div style="font-size:15px;font-weight:500;${ok ? "color:var(--ok-fg)" : soft ? "" : "color:var(--bad-fg)"}">${ok ? "Верно!" : soft ? (st.typed.trim() ? "Сравни с ключом" : "Вариант из ключа") : own ? "Сверь с ключом" : "Не совсем"}</div>
         ${!ok || d.type === "build" || (d.type === "type" && d.full) ? `<div style="margin-top:6px;font-size:16px">${soft ? "" : "Правильно: "}<b>${esc(drillCorrectText(d))}</b></div>` : ""}${d.rdA ? `<div class="muted" style="margin-top:4px;font-size:14px">🔊 ${esc(d.rdA)}</div>` : ""}
-        ${d.type === "type" && d.full && !ok ? `<div class="muted" style="margin-top:4px;font-size:14px">В пропуск: ${esc(d.accept.join(" / "))}</div>` : ""}${d.mode === "translate" && st.typed && st.typed.trim() ? `<div class="muted" style="margin-top:4px;font-size:14px">${tv("Твой", "Ваш")} ответ: ${esc(st.typed.trim())}</div>` : ""}${note}</div>${ok || soft ? "" : explain()}
+        ${d.type === "type" && d.full && !ok ? `<div class="muted" style="margin-top:4px;font-size:14px">В пропуск: ${esc(d.accept.join(" / "))}</div>` : ""}${d.mode === "translate" && st.typed && st.typed.trim() ? `<div class="muted" style="margin-top:4px;font-size:14px">${tv("Твой", "Ваш")} ответ: ${esc(st.typed.trim())}</div>` : ""}${ai}${note}</div>${ok || soft ? "" : explain()}
         <div class="navbtns">${own ? `<button class="btn" id="dr-own">У меня то же самое ✓</button>` : ""}${!ok ? `<button class="btn" id="dr-note">📝 В заметки</button>` : ""}<button class="btn primary" id="dr-next">Дальше</button></div>`;
     }
     return head + body + fb;
@@ -1981,9 +2000,9 @@
     const inp = root.querySelector("#dr-input");
     const tcheck = () => { st.typed = inp.value; if (!st.typed.trim()) { inp.focus(); return; } st.checked = true;
       const hit = d.accept.map(normAns).includes(normAns(st.typed));
-      // перевод: несовпадение — не ошибка, без «error»-вибрации, просто показываем ключ
-      if (d.mode === "translate" && !hit) { st.result = false; haptic("medium"); renderStudy(); return; }
-      finish(hit); renderStudy(); };
+      // перевод: несовпадение — не ошибка, без «error»-вибрации, просто показываем ключ; параллельно зовем ИИ
+      if (d.mode === "translate" && !hit) { st.result = false; haptic("medium"); drillAiStart(d, st); renderStudy(); return; }
+      finish(hit); if (d.mode === "translate") drillAiStart(d, st); renderStudy(); };
     if (inp) { inp.addEventListener("input", () => { st.typed = inp.value; }); inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); tcheck(); } }); if (!st.checked) setTimeout(() => { try { inp.focus({ preventScroll: true }); } catch (err) {} }, 50); }
     const tc = root.querySelector("#dr-tcheck"); if (tc) tc.addEventListener("click", tcheck);
     const gu = root.querySelector("#dr-giveup"); if (gu) gu.addEventListener("click", () => { st.typed = ""; st.checked = true; if (d.mode === "translate") { st.result = false; haptic(); } else finish(false); renderStudy(); });
