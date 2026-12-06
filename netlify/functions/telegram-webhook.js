@@ -12726,7 +12726,8 @@ async function addInterestWords(chatId, items) {
 // из ключа Маргариты; ключ остается главным («ответ никогда не врет»).
 const AI_CHECK_MODEL = process.env.AI_CHECK_MODEL || "gemini-2.5-flash";
 async function aiCheckTranslate(chatId, body) {
-  const apiKey = process.env.AI_CHECK_KEY;
+  // Маргарита положила ключ в Netlify под именем gemini — принимаем любое из имен
+  const apiKey = process.env.AI_CHECK_KEY || process.env.GEMINI || process.env.gemini || process.env.Gemini || process.env.GEMINI_API_KEY;
   if (!apiKey) return { ok: false, error: "off" };
   const src = String(body.src || "").slice(0, 400).trim();
   const typed = String(body.typed || "").slice(0, 400).trim();
