@@ -28,6 +28,7 @@ import { STUDENT_NOTION_SEED } from "../lib/student-notion-seed.mjs";
 import { buildTopicDrills } from "../lib/drill-builder.mjs";
 import { dropTranslation } from "../lib/course-builder.mjs";
 import INTEREST_INDEX from "../../data/interests/index.mjs";
+import { AI_LEVELS, AI_LEVEL_ADMIN, findAiLevel } from "../../data/ai-levels.mjs";
 import INTEREST_TOPICS from "../../data/interests/topics.mjs";
 
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN;
@@ -11652,6 +11653,25 @@ async function handleMessage(message) {
     await tg("sendMessage", { chat_id: chatId, text: await notionReport() });
     return;
   }
+  if (text === "/ailevels") {
+    // Кто с каким уровнем уходит в проверку перевода ИИ (сопоставление по имени из data/ai-levels.mjs)
+    if (!(await isAdmin(chatId))) { await tg("sendMessage", { chat_id: chatId, text: "Эта команда недоступна." }); return; }
+    const ids = await identityStore().list();
+    const matched = []; const unmatched = [];
+    for (const entry of (ids && ids.blobs ? ids.blobs : [])) {
+      const info = await identityStore().get(entry.key, { type: "json" });
+      if (!info || (info.approved === false && !info.phrasesAccess)) continue;
+      const name = info.registeredName || [info.firstName, info.lastName].filter(Boolean).join(" ") || (info.username ? `@${info.username}` : entry.key);
+      if (await isAdmin(entry.key)) { matched.push(`• ${name} — ${AI_LEVEL_ADMIN.level} (admin)`); continue; }
+      const rec = findAiLevel(info);
+      if (rec) matched.push(`• ${name} — ${rec.level}`);
+      else unmatched.push(`• ${name}${info.username ? ` (@${info.username})` : ""}`);
+    }
+    const msg = [`Уровни для проверки перевода ИИ:`, ...matched];
+    if (unmatched.length) msg.push("", "Не сопоставлены (ИИ получит «уровень неизвестен»):", ...unmatched, "", "Чтобы сопоставить, скажи Клоду, кто это, — он добавит имя в карту.");
+    await tg("sendMessage", { chat_id: chatId, text: msg.join("\n") });
+    return;
+  }
   if (text === "/play" || text === "/next") {
     const stats = await getStats(chatId);
     return sendQuestion(chatId, stats);
@@ -12712,8 +12732,13 @@ async function aiCheckTranslate(chatId, body) {
   const typed = String(body.typed || "").slice(0, 400).trim();
   const accept = Array.isArray(body.accept) ? body.accept.map((x) => String(x).slice(0, 400)).filter(Boolean).slice(0, 6) : [];
   if (!src || !typed || !accept.length) return { ok: false, error: "bad" };
-  let level = "";
-  try { level = (await readCourseProgress(chatId)).level || ""; } catch (e) {}
+  // Уровень и фокус ученика: карта Маргариты (data/ai-levels.mjs) → админ = ее французский → уровень курса
+  let level = "", focus = "";
+  try {
+    const rec = findAiLevel(await readIdentity(chatId)) || (await isAdmin(chatId) ? AI_LEVEL_ADMIN : null);
+    if (rec) { level = rec.level; focus = rec.note || ""; }
+    else level = (await readCourseProgress(chatId)).level || "";
+  } catch (e) {}
   const sys = [
     'Ты проверяешь перевод ученика на уроке иностранного языка. Отвечай всегда по-русски, без буквы "е" с точками.',
     "Тебе дают: исходное предложение, эталонный перевод преподавателя (один или несколько допустимых через « | »), ответ ученика и его уровень.",
@@ -12725,7 +12750,7 @@ async function aiCheckTranslate(chatId, body) {
     "better — до двух более естественных или более богатых вариантов, ТОЛЬКО если перевод верный, но заметно проще уровня ученика; иначе пустой массив.",
     "Не придирайся к регистру, пунктуации и стяжениям (I'm = I am).",
   ].join("\n");
-  const userMsg = `Исходное предложение: ${src}\nЭталон преподавателя: ${accept.join(" | ")}\nОтвет ученика: ${typed}\nУровень ученика: ${level || "неизвестен"}`;
+  const userMsg = `Исходное предложение: ${src}\nЭталон преподавателя: ${accept.join(" | ")}\nОтвет ученика: ${typed}\nУровень ученика: ${level || "неизвестен"}${focus ? `\nНа что преподаватель просит обращать внимание у этого ученика: ${focus}` : ""}`;
   try {
     const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 8500);
     const gen = { temperature: 0.2, maxOutputTokens: 1000, responseMimeType: "application/json" };
