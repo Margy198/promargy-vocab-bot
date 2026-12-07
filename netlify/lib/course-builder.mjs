@@ -231,7 +231,10 @@ export function isTranslationItem(qText, keyText) {
 // Перевод (RU → EN) снова берем — с полем для ввода (решение Маргариты 28.11.2026). Не берем только устные задания.
 export function isOralExercise(ex) { return ORAL_TITLE_RX.test(stripTags(ex.title || "")); }
 export function dropTranslation(exercises) {
-  const kept = exercises.filter((e) => !isOralExercise(e));
+  // Устное задание («прочитай вслух», «запиши голосовое») — без ключа по пунктам.
+  // Сюжетное название со словами «вслух / голосовые» при ключе на каждый пункт — обычное упражнение, не выбрасываем.
+  const hasItemKey = (e) => (String(e.answers || "").match(/<li>|\b\d{1,2}\.\s/g) || []).length >= 3;
+  const kept = exercises.filter((e) => !(isOralExercise(e) && !hasItemKey(e)));
   return { exercises: kept, dropped: exercises.length - kept.length };
 }
 

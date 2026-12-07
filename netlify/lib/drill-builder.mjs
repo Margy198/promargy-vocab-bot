@@ -746,9 +746,17 @@ function windowSplice(orig, right) {
     const edgePen = (!inR(win[win.length - 1]) && inW(rset[rset.length - 1]) ? 0.5 : 0) + (!inR(win[0]) && inW(rset[0]) ? 0.5 : 0);
     cands.push({ a, n, common, score: common + edge - edgePen - Math.abs(extra - miss) * 0.4 - Math.min(extra, miss) * 0.1 });
   }
-  cands.sort((x, y) => y.score - x.score);
-  const best = cands[0];
-  if (!best || best.common < Math.max(1, Math.ceil(rw.length * 0.6))) return null;
+  const minCommon = Math.max(1, Math.ceil(rw.length * 0.6));
+  // ключ с заглавной буквы — задуман как начало предложения («One of my classmates offered» → «A classmate offered»):
+  // сначала ищем отрезок от границы предложения; не нашелся — отпускаем (имя собственное в середине)
+  let pool = cands;
+  if (/^[A-Z]/.test(rw[0])) {
+    const ss = cands.filter((c) => c.a === 0 || /[.!?]$/.test(ow[c.a - 1] || ""));
+    if (ss.some((c) => c.common >= minCommon)) pool = ss;
+  }
+  pool.sort((x, y) => y.score - x.score);
+  const best = pool[0];
+  if (!best || best.common < minCommon) return null;
   // слово ключа стоит в исходном предложении вне отрезка («Don't put off it» → «put it off»): это перестановка,
   // а не замена куска — не угадываем, пусть ученик соберет ключ из слов
   const STOP = new Set(["a", "an", "the", "to", "of", "and", "but", "so", "in", "on", "at", "for", "i", "you", "he", "she", "it", "we", "they", "me", "him", "her", "us", "them", "my", "his", "our", "their", "your", "is", "are", "was", "were", "be", "have", "has", "had", "do", "does", "did", "will", "not"]);
@@ -780,6 +788,9 @@ const escHtml = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").re
 export function buildDrill(ex, i, qHtml, aHtml, meta) {
   const id = `${meta.topicId}:${ex.n}:${i}`;
   const task = htmlToText(ex.title).replace(/\s*\{[^}]*\}\s*$/, "");
+  // у страниц с сюжетными названиями («Телефоны в коробке…») инструкция — первой строкой вводной:
+  // тип задания распознаем по названию ПЛЮС началу вводной, но ученику показываем только название
+  const taskHints = task + " " + String((meta && meta.leadText) || "").slice(0, 200);
   const key = parseKey(aHtml);
   // чтение русскими буквами в квадратных скобках «[жё нэм па лир]» — показываем под заданием (кроме заданий на произношение, где чтение — ответ)
   let rd = "";
@@ -799,14 +810,15 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
     key.main = key.full;
   }
   // «Найди и исправь ошибку» без ❌/✅: ключ «Верно.» или «исправленное предложение - пояснение по-русски»
-  if (ERROR_RX.test(task) && !key.fix && !key.noError) {
+  // из лида признак «исправь» берем только для ключей без стрелки: формат «X → Y» уже умеют другие ветки
+  if ((ERROR_RX.test(task) || (ERROR_RX.test(taskHints) && !/→|->/.test(String(key.text || "")))) && !key.fix && !key.noError) {
     let kt = String(key.text || "").trim();
     const okM = kt.match(/^(верно|правильно|ошибки нет|без ошибок|correct|ok)(?:[.!]?$|[.!]?\s*[—–-]\s+|[.!]\s+)(.*)$/i);
     if (okM) { key.noError = true; key.note = okM[2] ? okM[2].replace(/^[—–-]\s*/, "").trim() : ""; }
     else {
       // «I rest every evening (также: I do rest every evening) - пояснение»: допустимый вариант — в alts
-      for (const am of kt.matchAll(/\((?:также|или|тоже)[:\s]+([^()а-яё]+)\)/gi)) key.alts.push(am[1].trim());
-      kt = kt.replace(/\s*\((?:также|или|тоже)[:\s]+[^()а-яё]+\)/gi, "");
+      for (const am of kt.matchAll(/\((?:также|или|тоже|и)[:\s]+([^()а-яё]+)\)/gi)) key.alts.push(am[1].trim());
+      kt = kt.replace(/\s*\((?:также|или|тоже|и)[:\s]+[^()а-яё]+\)/gi, "");
       // «❌ → He climbed Kilimanjaro», «… (state verb)», «(V3)»: метки и короткие латинские пометки — не часть ответа
       kt = kt.replace(/^\s*❌?\s*(→|->)\s*/, "");
       { const lm = kt.match(/^(.*[A-Za-z].*?[.!?]?)\s*\(([A-Za-z0-9 -]{1,20})\)\s*\.?$/); if (lm && !/[а-яё]/i.test(lm[1])) { kt = lm[1].trim(); if (!key.note) key.note = lm[2].trim(); } }
@@ -996,7 +1008,8 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
       }
     }
   }
-  const wantBoth = /оба|both/i.test(task);
+  // «оба» из вводной — только как инструкция-кнопка («напиши «оба»»), а не любое упоминание слова
+  const wantBoth = /оба|both/i.test(task) || /[«"']оба[»"']/i.test(taskHints);
   for (const g of groups) {
     const head = String(key.main || "").split(/\s[—–-]\s/)[0].trim();
     let idx = g.findIndex((x) => norm(x) === norm(key.main) || norm(x) === norm(key.bolds[0] || "") || norm(x) === norm(head));
@@ -1197,7 +1210,7 @@ function typeDrill(base, key, blanks) {
 export function translationDrill(d, aHtml) {
   let t = htmlToText(aHtml).replace(/\s+/g, " ").trim();
   const alts = [];
-  t = t.replace(/\s*\((?:также|или|тоже|допустимо и|допустимо)[:\s]+([^()]*)\)/gi, (m, x) => { if (!/[а-яё]/i.test(x)) alts.push(x.trim()); return ""; });
+  t = t.replace(/\s*\((?:также|или|тоже|допустимо и|допустимо|и)[:\s]+([^()]*)\)/gi, (m, x) => { if (!/[а-яё]/i.test(x)) alts.push(x.trim()); return ""; });
   let note = "";
   const nm = t.match(/^(.*?[A-Za-z0-9'’".!?)])\s+[—–-]\s+(.*[а-яё].*)$/i);
   if (nm) { t = nm[1].trim(); note = nm[2].trim(); }

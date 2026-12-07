@@ -9685,13 +9685,17 @@ async function resolveTarget(input) {
   if (!username) return null;
   const ids = await identityStore().list();
   const entries = ids && ids.blobs ? ids.blobs : [];
+  let byName = null;
   for (const entry of entries) {
     const info = await identityStore().get(entry.key, { type: "json" });
     if (info && info.username && info.username.toLowerCase() === username) {
       return entry.key;
     }
+    // запасной путь: точное совпадение с именем, под которым ученик записан («Красиво», «Вера»)
+    const names = [info && info.registeredName, info && info.firstName, info && [info.firstName, info.lastName].filter(Boolean).join(" ")];
+    if (names.some((n) => n && String(n).trim().toLowerCase() === username)) byName = byName || entry.key;
   }
-  return null;
+  return byName;
 }
 
 // Только для админов: добавляет слова НЕ в свой словарь, а в словарь
@@ -9988,6 +9992,24 @@ async function handlePraise(chatId, text) {
   }
   const res = await tg("sendMessage", { chat_id: targetId, text: `💬 От преподавателя: ${m[2].trim()}` });
   await tg("sendMessage", { chat_id: chatId, text: res && res.ok ? `✅ Отправлено ${m[1]}.` : `Не доставлено ${m[1]} (возможно, заблокировал(а) бота).` });
+}
+
+// Только для админов: /notify <имя|@username|chat_id> — ученику уходит уведомление
+// о новых упражнениях в заданиях, с кнопкой приложения (как автоматическое при синхронизации).
+async function handleNotify(chatId, text) {
+  if (!(await isAdmin(chatId))) { await tg("sendMessage", { chat_id: chatId, text: "Эта команда недоступна." }); return; }
+  const m = text.trim().match(/^\/notify(?:@\w+)?\s+(.+)$/i);
+  if (!m) { await tg("sendMessage", { chat_id: chatId, text: "Формат: /notify имя (или @username) — ученик получит уведомление о новых упражнениях с кнопкой приложения." }); return; }
+  const targetId = await resolveTarget(m[1]);
+  if (!targetId) { await tg("sendMessage", { chat_id: chatId, text: `Не нашла «${m[1].trim()}» — проверь имя, @username или chat_id (список: /students).` }); return; }
+  const identity = await readIdentity(targetId);
+  const formal = !!(identity && identity.formal);
+  const head = formal ? "📒 В ваших заданиях появились новые упражнения" : "📒 В твоих заданиях появились новые упражнения";
+  const tail = formal ? "Откройте «Учеба → Задания из Notion» в приложении." : "Открой «Учеба → Задания из Notion» в приложении.";
+  const appUrl = miniAppUrl(targetId);
+  const url = appUrl ? appUrl + (appUrl.includes("?") ? "&" : "?") + "page=study&go=mine" : "";
+  const res = await tg("sendMessage", { chat_id: targetId, text: `${head}\n\n${tail}`, ...(url ? { reply_markup: { inline_keyboard: [[{ text: "Открыть задания", web_app: { url } }]] } } : {}) });
+  await tg("sendMessage", { chat_id: chatId, text: res && res.ok ? `✅ Уведомление отправлено.` : `Не доставлено (возможно, ученик заблокировал бота).` });
 }
 
 // Дайджест преподавателю по понедельникам в TEACHER_DIGEST_HOUR мск: кто
@@ -11715,6 +11737,7 @@ async function handleMessage(message) {
   if (/^\/setstreak(@\w+)?\s/i.test(text)) return handleSetStreak(chatId, text);
   if (/^\/appbutton(@\w+)?$/i.test(text)) return handleAppButton(chatId);
   if (/^\/praise(@\w+)?(\s|$)/i.test(text)) return handlePraise(chatId, text);
+  if (/^\/notify(@\w+)?(\s|$)/i.test(text)) return handleNotify(chatId, text);
   if (/^\/broadcast(@\w+)?(\s|$)/i.test(text)) {
     return handleBroadcast(chatId, text.replace(/^\/broadcast(@\w+)?\s*/i, ""));
   }
