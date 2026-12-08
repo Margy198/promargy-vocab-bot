@@ -208,6 +208,11 @@ export function stripOptionsFromQ(d) {
   if (!d || d.type !== "choice" || !Array.isArray(d.options) || d.options.length < 2) return d;
   const opts = d.options.map((o) => htmlToText(o).trim()).filter(Boolean);
   if (opts.length < 2 || opts.some((o) => o.length > 40)) return d;
+  // кнопки «Верно, ошибки нет / Есть ошибка»: в тексте пункта хвост пишется как «верно / ошибка»
+  if (opts.length === 2 && opts.some((o) => /ошибк/i.test(o)) && opts.some((o) => /^верно/i.test(o))) {
+    const nq = String(d.q).replace(/\s*[—–-]?\s*верно\s*\/\s*ошибка\s*[.!?]?\s*$/i, "").trim();
+    if (nq && htmlToText(nq).trim() && nq !== String(d.q)) { d.q = nq + " — …"; return d; }
+  }
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const seqs = opts.length === 2 ? [opts, [opts[1], opts[0]]] : [opts];
   for (const seq of seqs) {
