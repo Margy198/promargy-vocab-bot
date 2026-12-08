@@ -1,0 +1,80 @@
+// Проверка страницы упражнений перед выдачей ученику: node scripts/check-exercises.mjs <файл.md> [...]
+// Файл: первая строка — «# Название страницы», дальше содержимое страницы Notion
+// (как отдает blocksToMarkdown / notion-fetch; ответы в <toggle>Ответы…</toggle> или разделом «## Ответы…»).
+// Ловит: ответы, оставшиеся открытым текстом; пункты без кнопок («Показать ответ»); выпавшие упражнения
+// и пункты; перепутанные ключи (ответ одного пункта у другого); счетчики.
+import { readFileSync } from "node:fs";
+import { normalizeHomework } from "../netlify/lib/homework-normalizer.mjs";
+import { buildTopic } from "../netlify/lib/course-builder.mjs";
+import { buildTopicDrills, htmlToText } from "../netlify/lib/drill-builder.mjs";
+
+let bad = 0;
+const strip = (h) => htmlToText(String(h || ""));
+const norm = (s) => strip(s).toLowerCase().replace(/[^a-zа-яё0-9']+/gi, " ").trim();
+
+for (const f of process.argv.slice(2)) {
+  const raw = readFileSync(f, "utf8");
+  const title = raw.split("\n")[0].replace(/^#\s*/, "").trim();
+  const body = raw.split("\n").slice(1).join("\n");
+  const problems = [];
+  const warn = [];
+
+  const nh = normalizeHomework(body, title);
+  const topic = buildTopic({ id: f, level: "", n: 1, emoji: "📒", title, kind: "topic", description: "", contains: "" }, nh.md);
+  topic.source = "notion-student";
+  const { drills } = buildTopicDrills(topic);
+
+  // 1. Ответы открытым текстом: в теории (вне упражнений) есть метка «Ответы» / «Ключи»
+  const theory = (topic.sections || []).map((s) => [strip(s.html), ...(s.pages || []).map((p) => strip(p.title) + "\n" + strip(p.html))].join("\n")).join("\n");
+  if (/(^|\n)\s*(ответы|ключи|answer)/i.test(theory)) problems.push("в ТЕОРИИ осталась секция ответов — ученик видит ответы открытым текстом");
+
+  // 2. Упражнения без ключа — только для чтения (страшно, когда в них есть пункты)
+  for (const ex of topic.exercises || []) {
+    const li = (String(ex.html).match(/<li>/g) || []).length;
+    if (!ex.answers && li >= 2) problems.push(`упражнение ${ex.n} «${strip(ex.title).slice(0, 40)}» (${li} пунктов) без ключа — в приложении только для чтения`);
+    else if (!ex.answers) warn.push(`упражнение ${ex.n} «${strip(ex.title).slice(0, 40)}» без ключа и без пунктов — попадет в приложение простым текстом`);
+  }
+
+  // 3. Пункты без кнопок / поля («Показать ответ»)
+  const recall = drills.filter((d) => d.type === "recall" && !d.open);
+  if (recall.length) problems.push(`пунктов «Показать ответ» вместо кнопок: ${recall.length} (первый: ${strip(recall[0].q).slice(0, 50)})`);
+
+  // 4. Выпавшие пункты: сравниваем число пунктов <li> с числом drills по каждому упражнению
+  for (const ex of topic.exercises || []) {
+    const li = (String(ex.html).match(/<li>/g) || []).length;
+    const got = drills.filter((d) => d.ex === ex.n).length;
+    if (li >= 3 && got === 0) problems.push(`упражнение ${ex.n} «${strip(ex.title).slice(0, 40)}»: ${li} пунктов, в приложение не попало ни одного`);
+    else if (li > 0 && got < li) warn.push(`упражнение ${ex.n}: пунктов ${li}, заданий ${got} (часть пунктов пропущена)`);
+  }
+
+  // 5. Перепутанные / дублирующиеся ключи: один и тот же ответ у разных пунктов
+  const seen = new Map();
+  for (const d of drills) {
+    const a = norm((d.accept && d.accept[0]) || d.answer || (d.options && d.options[d.correct]) || "");
+    if (!a || a.length < 12 || /^верно/.test(a)) continue; // «верно, ошибки нет» законно повторяется
+    const k = `${d.ex}|${a}`;
+    if (seen.has(k)) problems.push(`у пунктов ${seen.get(k) + 1} и ${d.i + 1} (упр. ${d.ex}) ОДИНАКОВЫЙ ответ «${a.slice(0, 40)}…» — ключи могли сдвинуться`);
+    else seen.set(k, d.i);
+  }
+
+  // 6. Ответ виден в тексте соседнего вопроса (утечка следующих ответов)
+  const qs = drills.map((d) => ({ i: d.i, ex: d.ex, q: norm(d.q) }));
+  for (const d of drills) {
+    const a = norm((d.accept && d.accept[0]) || d.answer || "");
+    if (!a || a.length < 15) continue;
+    for (const o of qs) {
+      if (o.ex === d.ex && o.i === d.i) continue;
+      if (o.q.includes(a)) problems.push(`ответ пункта ${d.i + 1} (упр. ${d.ex}) виден в тексте пункта ${o.i + 1} (упр. ${o.ex})`);
+    }
+  }
+
+  const types = {};
+  for (const d of drills) types[d.type + (d.mode ? ":" + d.mode : "")] = (types[d.type + (d.mode ? ":" + d.mode : "")] || 0) + 1;
+  console.log(`\n=== ${title.slice(0, 70)}`);
+  console.log(`  упражнений: ${(topic.exercises || []).length}, заданий: ${drills.length} ${JSON.stringify(types)}`);
+  for (const p of problems) console.log(`  ❌ ${p}`);
+  for (const w of warn) console.log(`  ⚠️ ${w}`);
+  if (!problems.length && !warn.length) console.log("  ✅ чисто");
+  if (problems.length) bad += 1;
+}
+process.exit(bad ? 1 : 0);

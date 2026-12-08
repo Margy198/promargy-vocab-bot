@@ -11675,6 +11675,48 @@ async function handleMessage(message) {
     await tg("sendMessage", { chat_id: chatId, text: await notionReport() });
     return;
   }
+  if (/^\/pages(@\w+)?(\s|$)/i.test(text)) {
+    // /pages — сводка упражнений из Notion по всем ученикам; /pages имя — список страниц одного ученика
+    if (!(await isAdmin(chatId))) { await tg("sendMessage", { chat_id: chatId, text: "Эта команда недоступна." }); return; }
+    const arg = text.replace(/^\/pages(@\w+)?\s*/i, "").trim();
+    const plural = (n, f) => `${n} ${f[n % 10 === 1 && n % 100 !== 11 ? 0 : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 1 : 2]}`;
+    const sendLong = async (lines) => {
+      let buf = [];
+      for (const l of lines) {
+        if (buf.join("\n").length + l.length > 3500) { await tg("sendMessage", { chat_id: chatId, text: buf.join("\n") }); buf = []; }
+        buf.push(l);
+      }
+      if (buf.length) await tg("sendMessage", { chat_id: chatId, text: buf.join("\n") });
+    };
+    if (arg) {
+      const targetId = await resolveTarget(arg);
+      if (!targetId) { await tg("sendMessage", { chat_id: chatId, text: `Не нашла «${arg}» — проверь имя, @username или chat_id (список: /students).` }); return; }
+      const idx = await readStuIndex(targetId);
+      if (!idx) { await tg("sendMessage", { chat_id: chatId, text: "У этого ученика страницы Notion еще не собирались (нет привязки или сборки)." }); return; }
+      const live = idx.topics.filter((t) => !t.skipped);
+      const lines = [`Задания «${arg}» — ${plural(live.length, ["страница", "страницы", "страниц"])}:`, ""];
+      for (const t of idx.topics) {
+        const d = t.createdAt ? ` (${String(t.createdAt).slice(8, 10)}.${String(t.createdAt).slice(5, 7)})` : "";
+        lines.push(t.skipped ? `▫️ ${String(t.title).slice(0, 80)} — пропущена (без упражнений)` : `• ${String(t.title).slice(0, 80)}${d} — ${plural(t.exercises || 0, ["упражнение", "упражнения", "упражнений"])}, ${plural(t.ic || 0, ["пункт", "пункта", "пунктов"])}`);
+      }
+      await sendLong(lines);
+      return;
+    }
+    let keys = [];
+    try { const r = await courseStore().list({ prefix: "stu:" }); keys = (r.blobs || []).map((b) => b.key).filter((k) => /^stu:\d+:link$/.test(k)); } catch (e) { keys = []; }
+    const lines = ["Упражнения из Notion по ученикам (подробно: /pages имя):", ""];
+    for (const id of keys.map((k) => k.split(":")[1])) {
+      const [identity, idx] = await Promise.all([readIdentity(id).catch(() => null), readStuIndex(id)]);
+      const name = identity ? ((identity.registeredName || [identity.firstName, identity.lastName].filter(Boolean).join(" ")) || id) : id;
+      const live = idx ? idx.topics.filter((t) => !t.skipped) : [];
+      const items = live.reduce((a, t) => a + (t.ic || 0), 0);
+      const lastT = live.map((t) => t.createdAt || "").filter(Boolean).sort().slice(-1)[0] || "";
+      lines.push(`• ${name} — ${plural(live.length, ["страница", "страницы", "страниц"])}, ${plural(items, ["пункт", "пункта", "пунктов"])}${lastT ? `, свежее от ${lastT.slice(8, 10)}.${lastT.slice(5, 7)}` : ""}`);
+    }
+    if (keys.length === 0) lines.push("Привязанных учеников нет.");
+    await sendLong(lines);
+    return;
+  }
   if (text === "/ailevels") {
     // Кто с каким уровнем уходит в проверку перевода ИИ (сопоставление по имени из data/ai-levels.mjs)
     if (!(await isAdmin(chatId))) { await tg("sendMessage", { chat_id: chatId, text: "Эта команда недоступна." }); return; }

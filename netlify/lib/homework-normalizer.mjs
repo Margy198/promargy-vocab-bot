@@ -87,11 +87,63 @@ function exHeader(st) {
   return { n: Number(m[3]), title: strip(rest).replace(/[.:]\s*$/, ""), extra: extra.trim(), heading: !!m[1], bold: !!m[2] };
 }
 
+// Страница вида «нумерованный список предложений + раздел "## Ответы и варианты" с подзаголовками "### N. …"»
+// без заголовков «Упражнение N» (так оформлен перевод Станислава от 26.11). Без этой подготовки все уходило
+// в теорию, и ученик видел предложения и ОТКРЫТЫЕ ответы подряд. Поднимаем в стандартный вид:
+// «### Упражнение 1.» перед списком, ключ «Ответы: упражнение 1» со строками «N. вариант1 (также: вариант2)».
+function liftAnswerSections(src) {
+  const H_ANS = /^#{1,3}\s+(?:Ответы|Ключи|Answers?)(?![а-яёa-z])/i;
+  const H_NUM = /^#{1,4}\s+(\d{1,3})[.)]\s*\S/;
+  let depth = 0; let ansAt = -1;
+  for (let i = 0; i < src.length; i++) {
+    const st = src[i].trim();
+    if (opens(st)) { depth += 1; continue; }
+    if (closes(st)) { depth = Math.max(0, depth - 1); continue; }
+    if (depth) continue;
+    const h = exHeader(st);
+    if (h && !h.label) return src; // есть «Упражнение N» — стандартный путь справится
+    if (ansAt < 0 && H_ANS.test(st)) { ansAt = i; break; }
+  }
+  if (ansAt < 0) return src;
+  const before = src.slice(0, ansAt);
+  const firstItem = before.findIndex((l) => /^\d{1,3}[.)]\s/.test(l.trim()));
+  if (firstItem < 0 || before.filter((l) => /^\d{1,3}[.)]\s/.test(l.trim())).length < 3) return src;
+  // собираем варианты ответов по номерам из подзаголовков «### N. …»; блоки «Синонимы» пропускаем
+  const byN = {}; let curN = 0; let inSyn = false; let tailAt = src.length;
+  for (let i = ansAt + 1; i < src.length; i++) {
+    const st = src[i].trim();
+    const hm = st.match(H_NUM);
+    if (hm) { curN = Number(hm[1]); inSyn = false; if (!byN[curN]) byN[curN] = []; continue; }
+    if (/^#{1,3}\s+/.test(st)) { tailAt = i; break; } // следующий раздел — конец ответов
+    if (!curN || !st) continue;
+    if (/^синоним/i.test(stripTags(st))) { inSyn = true; continue; }
+    if (inSyn) continue;
+    const lm = st.match(/^[-*•]\s*(.+)$/);
+    const text = stripTags(lm ? lm[1] : st).replace(/^\(([^()]{0,70})\)[\s:]*/, "").trim();
+    if (text && /[A-Za-z]/.test(text) && !CYR.test(text.slice(0, 3))) byN[curN].push(text);
+  }
+  const ns = Object.keys(byN).map(Number).filter((n) => byN[n].length).sort((a, b) => a - b);
+  if (ns.length < 2) return src;
+  // название упражнения — ближайший заголовок над списком («Предложения на перевод»)
+  let title = "Переведи предложения";
+  for (let i = firstItem - 1; i >= 0; i--) {
+    const m = before[i].trim().match(/^#{1,3}\s+(.+)$/);
+    if (m) { title = stripTags(m[1]); before.splice(i, 1); break; }
+  }
+  const cut = Math.max(firstItem - 1, 0);
+  const out = [...before.slice(0, cut), `### Упражнение 1. ${title}`, "", ...before.slice(cut)];
+  out.push("", "Ответы к упражнению 1", "");
+  for (const n of ns) out.push(`${n}. ${byN[n][0]}${byN[n].slice(1).map((v) => ` (также: ${v})`).join("")}`);
+  // хвост после ответов (например «Источники контекста») — в начало, в теорию, чтобы не прилип к ключу
+  return tailAt < src.length ? [...src.slice(tailAt), "", ...out] : out;
+}
+
 export function normalizeHomework(body, pageTitle = "") {
   // мягкие переносы и невидимые символы из Notion ломают сравнение слов («é\u00adté» ≠ «été»)
-  const src = String(body || "").replace(/[\u00ad\u200b\u200c\u200d\ufeff]/g, "").split("\n");
+  const raw = String(body || "").replace(/[\u00ad\u200b\u200c\u200d\ufeff]/g, "").split("\n");
   // страница уже в шаблоне курса — не трогаем
-  if (src.some((l) => /^## (?:\S+\s+)?Упражнения\s*$/.test(l.trim())) && src.some((l) => /^### .*Упражнение\s+\d+/.test(l.trim()))) return { md: body, exercises: -1, withKey: -1, log: [] };
+  if (raw.some((l) => /^## (?:\S+\s+)?Упражнения\s*$/.test(l.trim())) && raw.some((l) => /^### .*Упражнение\s+\d+/.test(l.trim()))) return { md: body, exercises: -1, withKey: -1, log: [] };
+  const src = liftAnswerSections(raw);
 
   const pre = []; const exs = []; const log = [];
   let mode = "pre"; let cur = null; let ansCur = null; const looseAns = [];
