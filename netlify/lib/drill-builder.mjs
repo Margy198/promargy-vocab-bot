@@ -891,11 +891,16 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
       }
     }
   }
-  // «robe — роб / робэ», «harpe — харп / арп»: варианты прямо в пункте, ключ — один из них → кнопки
+  // «robe — роб / робэ», «harpe — харп / арп»: варианты прямо в пункте, ключ — один из них → кнопки.
+  // «nerveux — нэрвэу → нэрвё / нэрвю»: неверное чтение остается в вопросе, варианты — после стрелки.
   {
     const dm = qText.match(/^(.{1,60}?)\s[—–-]\s(.+)$/);
     if (dm && !blanks) {
-      const raw = dm[2].split(/\s+\/\s+/).map((x) => x.trim()).filter(Boolean);
+      let qHead = `${cleanHtml(dm[1])} — …`;
+      let body = dm[2];
+      const am = body.match(/^(.*?)\s*(?:→|->)\s*(.+)$/);
+      if (am && am[2].includes("/")) { qHead = `${cleanHtml(dm[1])} — ${cleanHtml(am[1].trim())} → …`; body = am[2]; }
+      const raw = body.split(/\s+\/\s+/).map((x) => x.trim()).filter(Boolean);
       // буквенные метки «а) … б) …» убираем только если они есть у всех вариантов
       const lab = /^\(?[a-cа-в]\)\s*/i;
       const strip = raw.length >= 2 && raw.every((x) => lab.test(x)) ? (x) => x.replace(lab, "") : (x) => x;
@@ -906,7 +911,7 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
       const k = opts.findIndex((o) => norm(o) === norm(ans) || bare(o) === bare(ans));
       if (opts.length >= 2 && opts.length <= 5 && k >= 0) {
         const nm = String(key.text || "").match(/\s[—–-]\s+(.*)$/);
-        return { ...base, type: "choice", options: opts, correct: k, src: "inline", q: cleanHtml(dm[1]) + " — …", note: base.note || (nm ? nm[1].trim() : "") };
+        return { ...base, type: "choice", options: opts, correct: k, src: "inline", q: qHead, note: base.note || (nm ? nm[1].trim() : "") };
       }
     }
   }
