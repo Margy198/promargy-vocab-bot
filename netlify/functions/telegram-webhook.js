@@ -12266,6 +12266,23 @@ async function sendStudentTaskNotice(chatId) {
   try { await tg("sendMessage", { chat_id: chatId, text: `${head}\n\n${list}\n\n${tail}`, ...(url ? { reply_markup: { inline_keyboard: [[{ text: "Открыть задания", web_app: { url } }]] } } : {}) }); return true; }
   catch (e) { await log("[stunotify] send failed", chatId, String(e && e.message)); return false; }
 }
+// Алерт преподавателю: страница ученика собралась с проблемами. Шлем всем админам.
+async function sendTeacherPageAlert(chatId) {
+  if (!/^\d{1,20}$/.test(chatId)) return false;
+  let note = null; try { note = await courseStore().get(stuKey(chatId, "teachalert"), { type: "json" }); } catch (e) { note = null; }
+  if (!note || !Array.isArray(note.lines) || !note.lines.length) return false;
+  try { await courseStore().delete(stuKey(chatId, "teachalert")); } catch (e) { /* не критично */ }
+  const identity = await readIdentity(chatId);
+  const name = identity ? ((identity.registeredName || [identity.firstName, identity.lastName].filter(Boolean).join(" ")) || chatId) : chatId;
+  const text = `⚠️ Задания из Notion у «${name}» собрались с проблемами:\n\n${note.lines.map((l) => `• ${l}`).join("\n")}\n\nУченик видит эти страницы в таком виде. Список страниц: /pages ${name}`;
+  let ok = false;
+  let ids = null; try { ids = await adminStore().list(); } catch (e) { ids = null; }
+  for (const e of (ids && ids.blobs) || []) {
+    try { const r = await tg("sendMessage", { chat_id: e.key, text }); ok = ok || !!(r && r.ok); } catch (err) { /* следующему */ }
+  }
+  return ok;
+}
+
 async function stuNotionPayload(chatId) {
   const safe = (k) => courseStore().get(stuKey(chatId, k), { type: "json" }).catch(() => null);
   const [link, rawIndex, status] = await Promise.all([safe("link"), safe("index"), safe("status")]);
@@ -13231,6 +13248,12 @@ export default async (req) => {
       }
       if (url.searchParams.get("stunotify") === WEBHOOK_SECRET) {
         const sent = await sendStudentTaskNotice(String(url.searchParams.get("chat") || ""));
+        return new Response(JSON.stringify({ ok: true, sent }), { status: 200, headers: { "content-type": "application/json; charset=utf-8" } });
+      }
+      // GET ?teachalert=<секрет>&chat=<id> — сборка нашла у ученика проблемные страницы
+      // (ответы открытым текстом, пункты без ключа): предупреждаем преподавателя.
+      if (url.searchParams.get("teachalert") === WEBHOOK_SECRET) {
+        const sent = await sendTeacherPageAlert(String(url.searchParams.get("chat") || ""));
         return new Response(JSON.stringify({ ok: true, sent }), { status: 200, headers: { "content-type": "application/json; charset=utf-8" } });
       }
       // GET ?seedshared=<секрет> — единоразовая автозагрузка стартового

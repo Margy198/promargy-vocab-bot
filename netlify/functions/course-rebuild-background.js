@@ -264,6 +264,17 @@ async function deliverStudentNotice(chatId, log) {
   }
   log.push(`уведомление не отправлено (${last}) — повторю при следующем обновлении`);
 }
+// Алерт преподавателю: страница ученика собралась с проблемами (ответы открытым текстом, пункты без ключа).
+// Текст и отправку админам делает telegram-webhook (?teachalert=…), здесь — блоб и вызов.
+async function deliverTeacherAlert(chatId, lines, log) {
+  if (!lines || !lines.length) return;
+  try { await store().setJSON(`stu:${chatId}:teachalert`, { lines: lines.slice(0, 12), at: new Date().toISOString() }); } catch (e) { return; }
+  const base = (process.env.URL || "").replace(/\/+$/, "");
+  const url = `${base}/telegram-webhook?teachalert=${encodeURIComponent(process.env.TELEGRAM_WEBHOOK_SECRET || "")}&chat=${chatId}`;
+  try { const r = await fetch(url); if (r.ok) { log.push(`преподавателю отправлен алерт о проблемных страницах (${lines.length})`); return; } log.push(`алерт преподавателю не отправлен (HTTP ${r.status})`); }
+  catch (e) { log.push(`алерт преподавателю не отправлен (${String((e && e.message) || e).slice(0, 60)})`); }
+}
+
 // ---------- Отметка «сделано» в карточке урока и напоминание накануне урока ----------
 const LESSONS_DB = "78ebeb3357284c02993e5ced3dc20c36"; // база «📝 Уроки» (data source 05e17d52-db8f-44fa-95ea-3ba6481ced75)
 const LESSONS_STUDENT_PROP = "✨Ученики база данных", LESSONS_HW_PROP = "Домашнее", LESSONS_DATE_PROP = "дата";
@@ -414,7 +425,20 @@ async function runStudent(body) {
         for (const l of norm.log) log.push(`«${title.slice(0, 40)}»: ${l}`);
         // ic — число пунктов во всех упражнениях: по нему видно, что страница пополнилась
         const ic = topic.exercises.reduce((a, e) => a + ((String(e.html).match(/<li>/g) || []).length || 1), 0);
-        topics.push({ id: pg.id, n: i + 1, emoji: topic.emoji, title, editedAt, createdAt, exercises: topic.exercises.length, withKey: topic.exercises.filter((e) => e.answers).length, theory: topic.sections.length > 0, ic });
+        // Проблемы, о которых надо сразу сказать преподавателю (урок Станислава 26.11:
+        // нераспознанный формат молча ушел в теорию, и ученик видел задания с открытыми ответами)
+        const pgIssues = [];
+        if (!topic.exercises.length) {
+          const mdTxt = String(norm.md || "");
+          const numbered = (mdTxt.match(/^\s*\d{1,3}[.)]\s/gm) || []).length;
+          if (numbered >= 3 && /(^|\n)\s*(?:#+\s*)?(?:<b>|\*\*)?\s*(?:Ответы|Ключи|Ключ|Решения|Правильные варианты|Answers?|Answer key|Keys?)(?![а-яёa-z])/im.test(mdTxt)) pgIssues.push(`«${title.slice(0, 60)}»: упражнения не распознаны — ученик видит задания и ОТВЕТЫ открытым текстом`);
+        } else {
+          for (const ex of topic.exercises) {
+            const li = (String(ex.html).match(/<li>/g) || []).length;
+            if (!ex.answers && li >= 2) pgIssues.push(`«${title.slice(0, 60)}», упражнение ${ex.n}: ${li} пунктов без ключа — будет только для чтения`);
+          }
+        }
+        topics.push({ id: pg.id, n: i + 1, emoji: topic.emoji, title, editedAt, createdAt, exercises: topic.exercises.length, withKey: topic.exercises.filter((e) => e.answers).length, theory: topic.sections.length > 0, ic, ...(pgIssues.length ? { issues: pgIssues } : {}) });
       } catch (e) { log.push(`«${pg.title.slice(0, 40)}»: не прочитана — ${String((e && e.message) || e).slice(0, 120)}`); }
     }
     if (!topics.length) throw new Error("ни одна страница не прочиталась");
@@ -441,6 +465,11 @@ async function runStudent(body) {
       if (fresh.length) log.push(`новых заданий: ${fresh.length}`);
       if (grew.length) log.push(`пополнились: ${grew.map((t) => `«${t.title.slice(0, 30)}» (+${t.added})`).join(", ")}`);
     }
+    // Алерт преподавателю о проблемных страницах: только о новых проблемах — то, что уже было
+    // в прошлом индексе с тем же текстом, не повторяем (иначе спам каждый час)
+    const prevIssues = new Map(((prev && prev.topics) || []).map((t) => [t.id, (t.issues || []).join("|")]));
+    const alertLines = topics.filter((t) => t.issues && t.issues.length && prevIssues.get(t.id) !== t.issues.join("|")).flatMap((t) => t.issues);
+    await deliverTeacherAlert(chatId, alertLines, log);
     // Доставка уведомления — отдельным шагом и с повтором: если в прошлый раз вебхук не ответил, пробуем снова
     await deliverStudentNotice(chatId, log);
     log.push(`готово: страниц ${topics.length}, обновлено ${rebuilt}`);
