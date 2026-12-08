@@ -300,6 +300,54 @@ async function lessonsOf(studentPageId, n = 12) {
   return r.results || [];
 }
 const rtClean = (rt) => rt.map((x) => { const o = { type: x.type, annotations: x.annotations }; if (x.type === "text") o.text = { content: x.text.content, link: x.text.link || null }; else if (x.type === "mention") o.mention = x.mention; else if (x.type === "equation") o.equation = x.equation; return o; });
+
+// ---------- Произношение: слова со звездочкой в «Слова с урока» ----------
+// Звездочка у слова = ошибка произношения на уроке. Набор для упражнения «Произношение»:
+// до 15 последних таких слов по всем урокам. Новое слово — повод повторить все: пересобираем
+// набор и шлем ученику уведомление (блоб stu:<id>:pronnotify + вызов вебхука).
+const LESSONS_WORDS_PROP = "Слова с урока";
+function parsePronLine(line) {
+  const star = /\*/.test(line); if (!star) return null;
+  const clean = line.replace(/\*/g, " ").replace(/\s{2,}/g, " ").trim();
+  if (!clean || !/[A-Za-zÀ-ÿ]/.test(clean)) return null;
+  // фр. формат Маргариты: «слово . чтение - перевод»; англ.: «слово - перевод»
+  let m = clean.match(/^(.{1,40}?)\s*\.\s+([а-яё~' -]{2,40}?)\s*[—–-]\s*(.+)$/i);
+  if (m) return { w: m[1].trim(), rd: m[2].trim(), tr: m[3].trim() };
+  m = clean.match(/^(.{1,60}?)\s*[—–:-]\s*(.+)$/);
+  if (m && /[A-Za-zÀ-ÿ]/.test(m[1])) return { w: m[1].trim(), rd: "", tr: m[2].trim() };
+  return { w: clean.slice(0, 60), rd: "", tr: "" };
+}
+async function collectPronWords(chatId, log) {
+  try {
+    const sp = await studentPageOf(chatId);
+    if (!sp) return;
+    const lessons = await lessonsOf(sp, 20); // уже от новых к старым
+    const seen = new Set(); const words = [];
+    for (const les of lessons) {
+      const rt = ((les.properties || {})[LESSONS_WORDS_PROP] || {}).rich_text || [];
+      const text = rt.map((x) => (x.plain_text != null ? x.plain_text : (x.text && x.text.content) || "")).join("");
+      for (const line of text.split("\n")) {
+        const p = parsePronLine(line.trim()); if (!p || !p.w) continue;
+        const k = p.w.toLowerCase(); if (seen.has(k)) continue;
+        seen.add(k); words.push(p);
+        if (words.length >= 15) break;
+      }
+      if (words.length >= 15) break;
+    }
+    const prev = (await store().get(`stu:${chatId}:pron`, { type: "json" })) || { words: [] };
+    const prevSet = new Set((prev.words || []).map((x) => x.w.toLowerCase()));
+    const fresh = words.filter((x) => !prevSet.has(x.w.toLowerCase()));
+    if (!words.length && !(prev.words || []).length) return;
+    await store().setJSON(`stu:${chatId}:pron`, { words, updatedAt: new Date().toISOString() });
+    if (fresh.length && prevSet.size) {
+      // prevSet.size > 0: при самом первом сборе набора не шлем — иначе каждый привязанный ученик получит залп
+      await store().setJSON(`stu:${chatId}:pronnotify`, { at: new Date().toISOString(), fresh: fresh.map((x) => x.w), total: words.length });
+      const base = (process.env.URL || "").replace(/\/+$/, "");
+      try { const r = await fetch(`${base}/telegram-webhook?pronnotify=${encodeURIComponent(process.env.TELEGRAM_WEBHOOK_SECRET || "")}&chat=${chatId}`); if (r.ok) log.push(`уведомление о произношении отправлено (+${fresh.length})`); } catch (e) {}
+    }
+    if (words.length) log.push(`произношение: слов ${words.length}${fresh.length ? ` (+${fresh.length})` : ""}`);
+  } catch (e) { log.push(`произношение: не собралось (${String((e && e.message) || e).slice(0, 60)})`); }
+}
 // Режим taskDone: ученик прошел задание → в карточке того урока, где оно задано, дописываем отметку; если урок не нашли — в саму страницу задания
 async function runTaskDone(body) {
   const chatId = String(body.chatId || ""), topicId = String(body.topicId || "");
@@ -359,7 +407,7 @@ async function runLessonRemind() {
   await store().setJSON(sentKey, { at: new Date().toISOString(), summary });
   console.log("[lessonRemind]", summary.join(" | "));
 }
-const STU_VERSION = 12; // менять при правке разбора — тогда страницы пересоберутся, даже если не менялись
+const STU_VERSION = 13; // менять при правке разбора — тогда страницы пересоберутся, даже если не менялись
 const STU_MAX_PAGES = 60;
 async function runStudent(body) {
   const chatId = String(body.chatId || "");
@@ -470,6 +518,8 @@ async function runStudent(body) {
     const prevIssues = new Map(((prev && prev.topics) || []).map((t) => [t.id, (t.issues || []).join("|")]));
     const alertLines = topics.filter((t) => t.issues && t.issues.length && prevIssues.get(t.id) !== t.issues.join("|")).flatMap((t) => t.issues);
     await deliverTeacherAlert(chatId, alertLines, log);
+    // Слова на произношение (звездочка в «Слова с урока») — набор и уведомление о новых
+    await collectPronWords(chatId, log);
     // Доставка уведомления — отдельным шагом и с повтором: если в прошлый раз вебхук не ответил, пробуем снова
     await deliverStudentNotice(chatId, log);
     log.push(`готово: страниц ${topics.length}, обновлено ${rebuilt}`);

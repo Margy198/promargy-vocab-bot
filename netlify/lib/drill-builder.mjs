@@ -202,6 +202,27 @@ export function parseHint(qText) {
   return { raw, neg, words, verb: words.length ? words[words.length - 1] : null };
 }
 // Альтернативы в задании: «(was / were)», «(I work / I works)», «(a / an / the)»
+// Маргарита (08.12): после предложения не должно оставаться «выбора из двух через слеш» —
+// кнопки уже есть, текст вариантов в вопросе только подсказывает. Режем группу опций из q.
+export function stripOptionsFromQ(d) {
+  if (!d || d.type !== "choice" || !Array.isArray(d.options) || d.options.length < 2) return d;
+  const opts = d.options.map((o) => htmlToText(o).trim()).filter(Boolean);
+  if (opts.length < 2 || opts.some((o) => o.length > 40)) return d;
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const seqs = opts.length === 2 ? [opts, [opts[1], opts[0]]] : [opts];
+  for (const seq of seqs) {
+    const body = "\\(?\\s*" + seq.map(esc).join("\\s*\\/\\s*") + "\\s*\\)?";
+    // только ХВОСТ текста: группа в середине обозначает сам пропуск («My friends (is / are) from Brazil»)
+    if (!new RegExp(body + "\\s*[.!?]?\\s*$", "i").test(htmlToText(d.q).trim())) continue;
+    const rx = new RegExp(body + "\\s*([.!?])?\\s*$", "i");
+    const qt = String(d.q).replace(/\s+$/, "");
+    const nq = qt.replace(rx, "$1").replace(/\s{2,}/g, " ").replace(/\s+([.,!?;:])/g, "$1").trim();
+    if (htmlToText(nq).trim()) d.q = nq;
+    break;
+  }
+  return d;
+}
+
 export function parseChoices(qHtml) {
   const t = htmlToText(qHtml);
   const groups = [...t.matchAll(/\(([^()]*\/[^()]*)\)/g)].map((m) => m[1].split(/\s*\/\s*/).map((x) => x.trim()).filter(Boolean));
@@ -601,6 +622,9 @@ export function readingChoice(word, keyText) {
   if (!reading) return null;
   const expl = note.join("; ");
   const wrongs = [];
+  // Маргарита (08.12): пара «ю/у» — обязательная ловушка: u читается «ю» (plus — плю), ou — «у» (nous — ну)
+  if (/ю/.test(reading)) wrongs.push(reading.replace("ю", "у"));
+  else if (/ou/i.test(word) && /у/.test(reading)) wrongs.push(reading.replace("у", "ю"));
   // немые буквы из пояснения: «не читается конечная p», «не читается h в начале и конечная e»
   const silent = [...expl.matchAll(/(?:не читается|не читаются|молчит|молчат|не произносится)\s+([^;.,]*)/gi)].flatMap((m) => [...m[1].matchAll(/(?:^|[\s,])([a-z])(?=$|[\s,.])/g)].map((x) => x[1]));
   for (const l of silent) {
@@ -621,6 +645,9 @@ export function readingWrongs(word, reading) {
   const r = String(reading || "").trim();
   if (!w || !/^[а-яё~' -]+$/i.test(r)) return [];
   const out = []; const add = (x) => { if (x && x !== r && !out.includes(x)) out.push(x); };
+  // обязательная пара «ю/у» (Маргарита, 08.12)
+  if (/u/.test(w) && r.includes("ю")) add(r.replace("ю", "у"));
+  else if (/ou/.test(w) && r.includes("у")) add(r.replace("у", "ю"));
   const last = w.slice(-1);
   if (/[tdsxzpgrnmlcbfk]/.test(last) && LAT_RU[last] && !r.endsWith(LAT_RU[last])) add(r.replace(/~$/, "") + LAT_RU[last]);
   if (/[^é]e$/.test(w)) add(r + "э");
@@ -1026,6 +1053,32 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
     const isThe = /^the$/i.test(key.main.trim());
     return { ...base, type: "choice", options: ["the", "без артикля"], correct: isThe ? 0 : 1, src: "geo" };
   }
+  // Пункт «(подсказка) Вариант А / Вариант Б» из полных фраз, ключ — одна из них (Маргарита, 08.12):
+  // вопрос — русский перевод или подсказка, сборка верной фразы из слов; слова второй фразы — ловушки.
+  // Без русской подсказки — выбор из целых фраз кнопками. Полный текст с « / » в вопросе не показываем.
+  if (!blanks && !key.fix && !key.both) {
+    const hm = qText.match(/^\s*(?:\(([^()]*)\)\s*)?(.+)$/s);
+    const hintRu = hm && hm[1] && /[а-яё]/i.test(hm[1]) ? hm[1].trim() : "";
+    const bodyTxt = hm ? hm[2].trim() : qText.trim();
+    const parts = bodyTxt.split(/\s+\/\s+/).map((x) => x.trim()).filter(Boolean);
+    const okParts = parts.length >= 2 && parts.length <= 4 && parts.every((p) => !/[а-яё]/i.test(p) && p.split(/\s+/).length >= 3 && /[A-Za-zÀ-ÿ]/.test(p));
+    if (okParts) {
+      const ans = String(key.main || key.full || "").split(/\s*\(/)[0].replace(/[.!?]\s*$/, "").trim();
+      const k = parts.findIndex((p) => norm(p.replace(/[.!?]$/, "")) === norm(ans));
+      if (k >= 0 && ans) {
+        const right = parts[k].replace(/[.!?]$/, "");
+        const wrongs = parts.filter((_, ix) => ix !== k).map((p) => p.replace(/[.!?]$/, ""));
+        const ruQ = tr || hintRu;
+        if (ruQ) {
+          const tiles = right.split(/\s+/);
+          const low = tiles.map((x) => x.toLowerCase().replace(/[.,!?]/g, ""));
+          const traps = [...new Set(wrongs.flatMap((w) => w.split(/\s+/)))].map((w) => w.replace(/[.,!?]$/, "")).filter((w) => w && !low.includes(w.toLowerCase())).slice(0, 4);
+          return { ...base, tr: "", type: "build", mode: "ab", q: escHtml(ruQ.replace(/^[а-яё]/, (c) => c.toUpperCase())), answer: right, accept: [right], tiles, end: "", traps, wrongFull: wrongs.join(" / ") };
+        }
+        return { ...base, type: "choice", options: parts, correct: k, src: "ab" };
+      }
+    }
+  }
   // 2б) Ключ — целое предложение («J'aime lire.»), а в задании пропуски: ответ пропуска вырезаем из ключа по окружению
   if (blanks >= 1 && !key.both && !key.fix) {
     const whole = String(key.full || key.main || "").replace(/\s*\([^()]*\)\s*$/, "").split(/\s+\/\s+(?=[A-ZÀ-Ý])/)[0].trim();
@@ -1345,5 +1398,6 @@ export function buildTopicDrills(topic) {
       }
     }
   }
+  for (const d of drills) stripOptionsFromQ(d);
   return { drills, leads, stats };
 }

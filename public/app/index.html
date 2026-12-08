@@ -400,6 +400,13 @@
 
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  // длинное название упражнения в чипе режем до первых слов (Маргарита: 4-5 слов)
+  const shortTitle = (s) => { const t = String(s || "").trim(); if (t.length <= 44) return t; const cut = t.slice(0, 42).replace(/[\s,:;—–-]+\S*$/, ""); return (cut || t.slice(0, 42)) + "…"; };
+  // Маргарита (08.12): без слова «водораздел» и похожего жаргона в приложении
+  const deJargon = (s) => s == null ? s : String(s)
+    .replace(/главный водораздел\s*[:—–-]?/gi, "Главное:")
+    .replace(/водораздел\s*[:—–-]/gi, "Суть:")
+    .replace(/водораздел(ом|а|у|е|ы)?/gi, "различие");
   const plural = (n, f) => { const a = Math.abs(n) % 100, b = a % 10; if (a > 10 && a < 20) return f[2]; if (b > 1 && b < 5) return f[1]; if (b === 1) return f[0]; return f[2]; };
   const iconArrow = () => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
   const iconPlus = () => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
@@ -1109,14 +1116,49 @@
     const root = $("#page-study"); syncBackButton();
     if (!state.course) { root.innerHTML = state.courseError ? `<div class="notice">Не удалось загрузить курс.<br><span class="muted">${esc(state.courseError)}</span><div style="margin-top:12px"><button class="btn" id="course-retry">Попробовать ещё раз</button></div></div>` : `<div class="notice">Загружаю курс…</div>`; const rb = $("#course-retry"); if (rb) rb.addEventListener("click", async () => { state.courseError = null; renderStudy(); await loadCourse(); renderStudy(); }); return; }
     if (startGo === "mine") { startGo = null; if ((state.course.categories || []).some((c) => c.key === "mine")) state.study = { view: "category", key: "mine", from: "home" }; }
+    if (startGo === "pron") { startGo = null; if (state.course.pron && state.course.pron.words && state.course.pron.words.length) { state.pron = null; state.study = { view: "pron", from: "home" }; } }
     const v = state.study.view;
     try { renderStudyInner(root, v); } catch (e) { root.innerHTML = `<div class="notice">Ошибка на экране «${esc(v)}».<br><span class="muted">${esc(String(e && e.message || e))}</span><div style="margin-top:12px"><button class="btn" id="study-home">На главную</button></div></div>`; $("#study-home").addEventListener("click", () => go("home")); }
   }
   function renderStudyInner(root, v) {
-    const fn = { home: renderStudyHome, topics: renderTopics, category: renderCategory, topic: renderTopic, lesson: renderLesson, exercises: renderExercises, selfcheck: renderSelfcheck, tnotes: renderTopicNotes, notes: renderNotesFolders, nfolder: renderNotesFolder, slang: renderSlang, search: renderSearch, checkpoint: renderCheckpoint, interests: renderInterests, ipick: renderInterestPicker, iquiz: renderInterestQuiz, homework: renderHomework, teacher: renderTeacher, tstudent: renderTeacherStudent, hwassign: renderHwAssign, content: renderContent, train: renderTraining, plan: renderPlan }[v] || renderStudyHome;
+    const fn = { home: renderStudyHome, topics: renderTopics, category: renderCategory, topic: renderTopic, lesson: renderLesson, exercises: renderExercises, selfcheck: renderSelfcheck, tnotes: renderTopicNotes, notes: renderNotesFolders, nfolder: renderNotesFolder, slang: renderSlang, search: renderSearch, checkpoint: renderCheckpoint, interests: renderInterests, ipick: renderInterestPicker, iquiz: renderInterestQuiz, homework: renderHomework, teacher: renderTeacher, tstudent: renderTeacherStudent, hwassign: renderHwAssign, content: renderContent, train: renderTraining, plan: renderPlan, pron: renderPron }[v] || renderStudyHome;
     fn(root);
     if (state.offline && (v === "home" || v === "topic" || v === "lesson")) { const n = document.createElement("div"); n.className = "muted"; n.style.cssText = "font-size:12px;text-align:center;padding:6px 0 2px"; n.textContent = "📴 Нет связи — показана сохранённая копия"; n.style.padding = "10px 0 0"; const h = root.querySelector(".head"); if (h) h.after(n); else root.prepend(n); }
     const b = $("#study-back"); if (b) b.addEventListener("click", () => { haptic(); studyBack(); });
+  }
+
+  // --- Произношение: слова со звездочкой из «Слова с урока» (ошибки произношения) ---
+  // Новая ошибка — повод повторить все: упражнение всегда проходится целиком, до 15 слов.
+  function renderPron(root) {
+    const words = ((state.course && state.course.pron) || {}).words || [];
+    if (!words.length) { state.study = { view: "home" }; return renderStudy(); }
+    if (!state.pron) state.pron = { i: 0, ok: 0, shown: false, done: false };
+    const st = state.pron;
+    const head = `<div class="head pink"><div>${backLink("Учеба")}<div class="ttl" style="margin-top:6px">🗣 Произношение</div><div class="sub">произнеси вслух, потом проверь себя · ${words.length} ${plural(words.length, ["слово", "слова", "слов"])}</div></div></div>`;
+    if (st.done) {
+      // в конце — произношение всех слов списком (правило Маргариты: чтение у каждого слова)
+      root.innerHTML = `${head}
+        <div class="card" style="margin-top:14px"><div style="font-size:17px">Готово: ${st.ok} из ${words.length} ✓</div><div class="muted" style="margin-top:4px;font-size:14px">Все слова и как они читаются:</div>
+        ${words.map((w) => `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)"><b>${esc(w.w)}</b>${w.tr ? ` <span class="muted">— ${esc(w.tr)}</span>` : ""}${w.rd ? `<div class="muted" style="font-size:14px">🔊 ${esc(w.rd)}</div>` : ""}</div>`).join("")}</div>
+        <div class="navbtns" style="margin-top:14px"><button class="btn soft" id="pron-again">Пройти еще раз</button><button class="btn" id="pron-home">Готово</button></div><div style="height:16px"></div>`;
+      $("#pron-again").addEventListener("click", () => { haptic(); state.pron = null; renderStudy(); });
+      $("#pron-home").addEventListener("click", () => { haptic(); state.study = { view: "home" }; renderStudy(); });
+      return;
+    }
+    const w = words[st.i];
+    root.innerHTML = `${head}
+      <div class="card" style="margin-top:14px"><div class="muted" style="margin-bottom:6px">${st.i + 1} из ${words.length}</div>
+      <div style="font-size:26px;font-weight:600">${esc(w.w)}</div>
+      ${w.tr ? `<div class="muted" style="margin-top:4px;font-size:15px">${esc(w.tr)}</div>` : ""}
+      ${st.shown ? `${w.rd ? `<div style="margin-top:10px;font-size:17px">🔊 ${esc(w.rd)}</div>` : `<div class="muted" style="margin-top:10px;font-size:14px">Чтения в ключе нет — сверься с преподавателем</div>`}` : ""}</div>
+      ${st.shown
+        ? `<div class="navbtns" style="margin-top:14px"><button class="btn soft" id="pron-no">Повторю еще</button><button class="btn" id="pron-yes">Произнес${gend("", "ла")} верно ✓</button></div>`
+        : `<div class="navbtns" style="margin-top:14px"><button class="btn" id="pron-show">Произнеси вслух → проверить</button></div>`}
+      <div style="height:16px"></div>`;
+    const next = (okStep) => { if (okStep) st.ok += 1; st.shown = false; if (st.i + 1 >= words.length) st.done = true; else st.i += 1; renderStudy(); };
+    const sh = $("#pron-show"); if (sh) sh.addEventListener("click", () => { haptic(); st.shown = true; renderStudy(); });
+    const py = $("#pron-yes"); if (py) py.addEventListener("click", () => { haptic(); next(true); });
+    const pn = $("#pron-no"); if (pn) pn.addEventListener("click", () => { haptic(); next(false); });
   }
 
   // --- главная: цитата, прогресс, уровни («4 выбор») ---
@@ -1167,6 +1209,7 @@
       ${c.mine ? `<div class="card pink" style="margin-top:14px;cursor:pointer" id="go-mine"><div class="row between"><div><div style="font-size:17px">📒 Задания из Notion</div><div class="muted" style="color:var(--text-2);opacity:.75;margin-top:2px">основные задания от преподавателя · ${c.mine.total} ${plural(c.mine.total, ["страница", "страницы", "страниц"])}${c.mine.done ? ` · пройдено ${c.mine.done}` : ""}</div></div><button class="fab">${iconArrow()}</button></div></div>` : ""}
       ${!c.mine ? `<div class="card pink" style="margin-top:14px"><div style="font-size:17px">📒 Задания из Notion</div><div class="muted" style="color:var(--text-2);opacity:.75;margin-top:2px">${state.me && state.me.isAdmin ? "к этому аккаунту страница Notion не привязана — вставь ссылку на свою страницу (или «Домашнее»)" : "здесь будут основные задания от преподавателя — страница Notion пока не привязана"}</div>${state.me && state.me.isAdmin ? `<div class="row" style="margin-top:8px"><input class="txt" id="self-url" placeholder="https://www.notion.so/…" /><button class="btn small" id="self-link">Привязать</button></div>` : ""}</div>` : ""}
       ${c.mistakes14 ? `<div class="card lavender" style="margin-top:14px;cursor:pointer" id="go-mist"><div class="row between"><div><div style="font-size:17px">🔁 Мои ошибки</div><div class="muted" style="color:var(--text-2);opacity:.75;margin-top:2px">${c.mistakes14} ${plural(c.mistakes14, ["задание", "задания", "заданий"])} за две недели, где ${gend("ошибся", "ошиблась")} — повтори</div></div><button class="fab">${iconArrow()}</button></div></div>` : ""}
+      ${c.pron && c.pron.words && c.pron.words.length ? `<div class="card pink" style="margin-top:14px;cursor:pointer" id="go-pron"><div class="row between"><div><div style="font-size:17px">🗣 Произношение</div><div class="muted" style="color:var(--text-2);opacity:.75;margin-top:2px">${c.pron.words.length} ${plural(c.pron.words.length, ["слово", "слова", "слов"])} с урока со звездочкой — произнеси вслух</div></div><button class="fab">${iconArrow()}</button></div></div>` : ""}
       ${cont ? `<div class="card aqua" style="margin-top:14px;cursor:pointer" id="continue"><div class="row between"><div><div class="muted" style="color:var(--text-2);opacity:.7">Продолжить · ${esc(lvName(cont.t.level || ""))}</div><div style="font-size:17px;margin-top:2px">${esc(cont.t.emoji || "")} ${esc(cont.t.title)}</div></div><button class="fab">${iconArrow()}</button></div></div>` : ""}
       <div class="card aqua" style="margin-top:14px;cursor:pointer" id="go-topics"><div class="row between"><div><div style="font-size:17px">📚 Отработать другие темы</div><div class="muted" style="color:var(--text-2);opacity:.75;margin-top:2px">курс A0–C1 · ${c.total} ${plural(c.total, ["тема", "темы", "тем"])} · пройдено ${c.done}</div></div><button class="fab">${iconArrow()}</button></div></div>
       <div class="card lavender" style="margin-top:14px;cursor:pointer" id="go-interests"><div class="row between"><div><div style="font-size:17px">✨ Темы для генерации предложений</div><div class="muted" style="color:var(--text-2);opacity:.75;margin-top:2px">предложения и слова по тому, что интересно именно тебе</div></div><button class="fab">${iconArrow()}</button></div></div>
@@ -1176,6 +1219,7 @@
     const gp = $("#go-plan"); if (gp) gp.addEventListener("click", () => { haptic(); go("plan"); });
     // «Обычный / Для работы»: та же грамматика, примеры и упражнения из рабочей среды; прогресс у каждой версии свой
     const gmi = $("#go-mist"); if (gmi) gmi.addEventListener("click", () => { haptic(); openMistakes(); });
+    const gpr = $("#go-pron"); if (gpr) gpr.addEventListener("click", () => { haptic(); state.pron = null; state.study = { view: "pron", from: "home" }; renderStudy(); });
     // преподаватель в режиме ученика: привязать страницу Notion к своему аккаунту (его нет в списке учеников кабинета)
     const sl = $("#self-link"); if (sl) sl.addEventListener("click", async () => {
       const url = ($("#self-url").value || "").trim(); if (!url) return toast("Вставь ссылку на страницу");
@@ -1651,7 +1695,7 @@
     markRead(t.id, l);
     const rt = state.returnTo && state.returnTo.id === t.id ? state.returnTo : null;
     const backBtn = rt ? `<div style="margin-top:12px"><button class="btn primary" id="rt-back">↩ Вернуться к заданиям</button></div>` : "";
-    root.innerHTML = `${lessonHeader(t, l, i, lessons.length)}<h2 style="margin-top:4px">${l.icon} ${esc(l.title)}</h2><div class="card content">${lessonHtml(t, l)}</div>${backBtn}${navButtons(i, lessons.length)}<div style="height:16px"></div>`;
+    root.innerHTML = `${lessonHeader(t, l, i, lessons.length)}<h2 style="margin-top:4px">${l.icon} ${esc(l.title)}</h2><div class="card content">${deJargon(lessonHtml(t, l))}</div>${backBtn}${navButtons(i, lessons.length)}<div style="height:16px"></div>`;
     bindNav(i, lessons.length);
     if (rt) $("#rt-back").addEventListener("click", () => { haptic(); state.returnTo = null; state.study = rt; renderStudy(); window.scrollTo(0, 0); });
     root.querySelectorAll(".content a").forEach((a) => a.addEventListener("click", (e) => { if (tg && tg.openLink) { e.preventDefault(); tg.openLink(a.href); } }));
@@ -1910,12 +1954,15 @@
     if (DEMO) window.__curDrill = d;
     // «Вспоминать самой» действует только на слова в боте: задания из Notion и курса всегда с кнопками
     const recall = d.type === "recall";
-    // название упражнения Марго — это и есть задание («Вставь should или shouldn't»), его не подменяем
-    const taskLine = d.task || (d.type === "build" ? (DRILL_TASK[d.mode] || "Собери из слов") : d.mode === "translate" ? "Переведи на английский" : "");
-    const lead = ((state.topic && state.topic.drillLeads) || {})[d.ex];
-    const head = `<div class="card ex"><div class="muted" style="margin-bottom:6px">${esc(counter)}${/^Задание /.test(counter) ? "" : ` · ${esc(taskLine)}`}</div>${lead ? `<div class="content" style="font-size:14px;color:var(--text-2);margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--line)">${lead}</div>` : ""}<div class="content" style="font-size:18px">${d.q}</div>${d.tr ? `<div class="muted" style="margin-top:4px;font-size:14px">${esc(d.tr)}</div>` : ""}${d.rd ? `<div class="muted" style="margin-top:2px;font-size:14px">🔊 ${esc(d.rd)}</div>` : ""}</div>`;
-    const explain = () => { if (d.note) return ""; try { return explainHtml(e, { q: d.q, a: d.key }, lead); } catch (err) { return ""; } };
-    const note = d.note ? `<div class="muted" style="margin-top:6px;font-size:14px">💡 ${esc(d.note)}</div>` : "";
+    // название упражнения Марго — это и есть задание («Вставь should или shouldn't»), его не подменяем,
+    // но длинное режем: в чипе должно быть 4-5 слов (Маргарита, 08.12)
+    const taskLine = shortTitle(d.task || (d.type === "build" ? (DRILL_TASK[d.mode] || "Собери из слов") : d.mode === "translate" ? "Переведи на английский" : ""));
+    const lead = deJargon(((state.topic && state.topic.drillLeads) || {})[d.ex]);
+    // длинный вопрос — шрифт меньше, чтобы все помещалось на экране
+    const qLen = (String(d.q).replace(/<[^>]+>/g, "") || "").length;
+    const head = `<div class="card ex"><div class="muted" style="margin-bottom:6px">${esc(counter)}${/^Задание /.test(counter) ? "" : ` · ${esc(taskLine)}`}</div>${lead ? `<div class="content" style="font-size:14px;color:var(--text-2);margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--line)">${lead}</div>` : ""}<div class="content" style="font-size:${qLen > 120 ? 15 : qLen > 70 ? 16 : 18}px">${d.q}</div>${d.tr ? `<div class="muted" style="margin-top:4px;font-size:14px">${esc(d.tr)}</div>` : ""}${d.rd ? `<div class="muted" style="margin-top:2px;font-size:14px">🔊 ${esc(d.rd)}</div>` : ""}</div>`;
+    const explain = () => { if (d.note) return ""; try { return deJargon(explainHtml(e, { q: d.q, a: d.key }, lead)); } catch (err) { return ""; } };
+    const note = d.note ? `<div class="muted" style="margin-top:6px;font-size:14px">💡 ${esc(deJargon(d.note))}</div>` : "";
     // режим «вспоминаю сама» и задания без вариантов
     if (recall && st.result === null) {
       // открытое задание (о себе, творческое): ответ у каждого свой — показываем пример Марго
@@ -1971,7 +2018,7 @@
         }
       }
       fb = `<div class="card" style="margin-top:14px;background:${ok ? "var(--ok-bg)" : soft ? "var(--soft)" : "var(--bad-bg)"}"><div style="font-size:15px;font-weight:500;${ok ? "color:var(--ok-fg)" : soft ? "" : "color:var(--bad-fg)"}">${ok ? "Верно!" : soft ? (st.typed.trim() ? "Сравни с ключом" : "Вариант из ключа") : own ? "Сверь с ключом" : "Не совсем"}</div>
-        ${!ok || d.type === "build" || (d.type === "type" && d.full) ? `<div style="margin-top:6px;font-size:16px">${soft ? "" : "Правильно: "}<b>${esc(drillCorrectText(d))}</b></div>` : ""}${d.rdA ? `<div class="muted" style="margin-top:4px;font-size:14px">🔊 ${esc(d.rdA)}</div>` : ""}
+        ${!ok || d.type === "build" || (d.type === "type" && d.full) ? `<div style="margin-top:6px;font-size:16px">${soft ? "" : "Правильно: "}<b>${esc(drillCorrectText(d))}</b></div>` : ""}${d.wrongFull ? `<div class="muted" style="margin-top:4px;font-size:14px">✗ а не: ${esc(d.wrongFull)}</div>` : ""}${d.rdA ? `<div class="muted" style="margin-top:4px;font-size:14px">🔊 ${esc(d.rdA)}</div>` : ""}
         ${d.type === "type" && d.full && !ok ? `<div class="muted" style="margin-top:4px;font-size:14px">В пропуск: ${esc(d.accept.join(" / "))}</div>` : ""}${d.mode === "translate" && st.typed && st.typed.trim() ? `<div class="muted" style="margin-top:4px;font-size:14px">${tv("Твой", "Ваш")} ответ: ${esc(st.typed.trim())}</div>` : ""}${ai}${note}</div>${ok || soft ? "" : explain()}
         <div class="navbtns">${own ? `<button class="btn" id="dr-own">У меня то же самое ✓</button>` : ""}${!ok ? `<button class="btn" id="dr-note">📝 В заметки</button>` : ""}<button class="btn primary" id="dr-next">Дальше</button></div>`;
     }
@@ -2212,7 +2259,7 @@
       return;
     }
     if (p.mode === "whole") {
-      root.innerHTML = `${hdr}${exBar}<h2 style="margin-top:0">${esc(title)}</h2><div class="card ex"><div class="content">${e.html}</div>${e.answers ? `<details class="ans" ${st.shown ? "open" : ""}><summary>Показать ответ</summary><div class="content">${e.answers}</div></details>` : ""}</div>
+      root.innerHTML = `${hdr}${exBar}<h2 style="margin-top:0">${esc(title)}</h2><div class="card ex"><div class="content">${deJargon(e.html)}</div>${e.answers ? `<details class="ans" ${st.shown ? "open" : ""}><summary>Показать ответ</summary><div class="content">${e.answers}</div></details>` : ""}</div>
         <div class="navbtns"><button class="btn" id="ex-prev" ${st.ex === 0 ? "disabled" : ""}>Назад</button><button class="btn primary" id="ex-next">${st.ex + 1 >= total ? "Готово" : "Следующее"}</button></div><div style="height:16px"></div>`;
     } else {
       const it = p.items[st.item]; const n = p.items.length;

@@ -12266,6 +12266,23 @@ async function sendStudentTaskNotice(chatId) {
   try { await tg("sendMessage", { chat_id: chatId, text: `${head}\n\n${list}\n\n${tail}`, ...(url ? { reply_markup: { inline_keyboard: [[{ text: "Открыть задания", web_app: { url } }]] } } : {}) }); return true; }
   catch (e) { await log("[stunotify] send failed", chatId, String(e && e.message)); return false; }
 }
+// Новое слово со звездочкой (ошибка произношения) — зовем повторить ВСЕ слова на произношение
+async function sendPronNotice(chatId) {
+  if (!/^\d{1,20}$/.test(chatId)) return false;
+  let note = null; try { note = await courseStore().get(stuKey(chatId, "pronnotify"), { type: "json" }); } catch (e) { note = null; }
+  if (!note || !Array.isArray(note.fresh) || !note.fresh.length) return false;
+  try { await courseStore().delete(stuKey(chatId, "pronnotify")); } catch (e) { /* не критично */ }
+  const identity = await readIdentity(chatId);
+  const formal = !!(identity && identity.formal);
+  const you = (a, b) => (formal ? b : a);
+  const list = note.fresh.slice(0, 5).join(", ");
+  const text = `🗣 ${note.fresh.length === 1 ? "Новое слово" : "Новые слова"} на произношение: ${list}.\n\n${you("Повтори", "Повторите")} все произношение — в упражнении сейчас ${note.total} ${pluralRu(note.total, ["слово", "слова", "слов"])}, новая ошибка — повод пройти его целиком.`;
+  const appUrl = miniAppUrl(chatId);
+  const u = appUrl ? appUrl + (appUrl.includes("?") ? "&" : "?") + "page=study&go=pron" : "";
+  const res = await tg("sendMessage", { chat_id: chatId, text, ...(u ? { reply_markup: { inline_keyboard: [[{ text: "Повторить произношение", web_app: { url: u } }]] } } : {}) });
+  return !!(res && res.ok);
+}
+
 // Алерт преподавателю: страница ученика собралась с проблемами. Шлем всем админам.
 async function sendTeacherPageAlert(chatId) {
   if (!/^\d{1,20}$/.test(chatId)) return false;
@@ -12497,9 +12514,12 @@ async function appCoursePayload(chatId) {
   }
   const all = levels.flatMap((l) => l.topics.filter((t) => t.kind === "topic"));
   const homework = await appHomeworkPayload(chatId);
+  // упражнение «Произношение» — слова со звездочкой из «Слова с урока» (собирает фоновая сборка)
+  let pron = null;
+  try { const pv = await courseStore().get(stuKey(chatId, "pron"), { type: "json" }); if (pv && Array.isArray(pv.words) && pv.words.length) pron = { words: pv.words, updatedAt: pv.updatedAt || null }; } catch (e) { pron = null; }
   // в бизнес-версии нет A0 — свой уровень хранится отдельно (bizLevel)
   const lvl = track === "business" ? (progress.bizLevel || (progress.level && progress.level !== "A0" ? progress.level : null)) : progress.level;
-  return { ok: true, track, businessAvailable: !!biz, plan: progress.plan || {}, levels, categories, level: levels.some((l) => l.code === lvl) ? lvl : null, total: all.length, done: all.filter((t) => t.status === "done").length, builtAt: index.builtAt || null, homework, mine: mine ? { total: mine.total, done: mine.done, builtAt: mine.builtAt } : null, mistakes14: (await myMistakesPayload(chatId)).total, last: progress.last || null };
+  return { ok: true, track, businessAvailable: !!biz, plan: progress.plan || {}, levels, categories, level: levels.some((l) => l.code === lvl) ? lvl : null, total: all.length, done: all.filter((t) => t.status === "done").length, builtAt: index.builtAt || null, homework, mine: mine ? { total: mine.total, done: mine.done, builtAt: mine.builtAt } : null, pron, mistakes14: (await myMistakesPayload(chatId)).total, last: progress.last || null };
 }
 async function setCourseTopicStatus(chatId, topicId, status) {
   const index = await readCourseIndex();
@@ -13254,6 +13274,12 @@ export default async (req) => {
       // (ответы открытым текстом, пункты без ключа): предупреждаем преподавателя.
       if (url.searchParams.get("teachalert") === WEBHOOK_SECRET) {
         const sent = await sendTeacherPageAlert(String(url.searchParams.get("chat") || ""));
+        return new Response(JSON.stringify({ ok: true, sent }), { status: 200, headers: { "content-type": "application/json; charset=utf-8" } });
+      }
+      // GET ?pronnotify=<секрет>&chat=<id> — в «Слова с урока» появилось слово со звездочкой:
+      // зовем ученика повторить все произношение.
+      if (url.searchParams.get("pronnotify") === WEBHOOK_SECRET) {
+        const sent = await sendPronNotice(String(url.searchParams.get("chat") || ""));
         return new Response(JSON.stringify({ ok: true, sent }), { status: 200, headers: { "content-type": "application/json; charset=utf-8" } });
       }
       // GET ?seedshared=<секрет> — единоразовая автозагрузка стартового
