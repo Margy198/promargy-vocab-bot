@@ -22,7 +22,7 @@ for (const f of process.argv.slice(2)) {
   const nh = normalizeHomework(body, title);
   const topic = buildTopic({ id: f, level: "", n: 1, emoji: "📒", title, kind: "topic", description: "", contains: "" }, nh.md);
   topic.source = "notion-student";
-  const { drills } = buildTopicDrills(topic);
+  const { drills, stats } = buildTopicDrills(topic);
 
   // 1. Ответы открытым текстом: в теории (вне упражнений) есть метка «Ответы» / «Ключи»
   const theory = (topic.sections || []).map((s) => [strip(s.html), ...(s.pages || []).map((p) => strip(p.title) + "\n" + strip(p.html))].join("\n")).join("\n");
@@ -35,9 +35,9 @@ for (const f of process.argv.slice(2)) {
     else if (!ex.answers) warn.push(`упражнение ${ex.n} «${strip(ex.title).slice(0, 40)}» без ключа и без пунктов — попадет в приложение простым текстом`);
   }
 
-  // 3. Пункты без кнопок / поля («Показать ответ»)
-  const recall = drills.filter((d) => d.type === "recall" && !d.open);
-  if (recall.length) problems.push(`пунктов «Показать ответ» вместо кнопок: ${recall.length} (первый: ${strip(recall[0].q).slice(0, 50)})`);
+  // 3. Пункты, не ставшие интерактивными: для страниц учеников recall выбрасывается из тренировки
+  // (правило Маргариты 09.12: никаких «Знала / Не знала»), поэтому каждый такой пункт — потеря
+  if (stats.dropped > 0) problems.push(`пунктов не стали интерактивными и выпали из тренировки: ${stats.dropped} — проверь формат пункта и ключа`);
 
   // 4. Выпавшие пункты: сравниваем число пунктов <li> с числом drills по каждому упражнению
   for (const ex of topic.exercises || []) {
@@ -66,6 +66,30 @@ for (const f of process.argv.slice(2)) {
       if (o.ex === d.ex && o.i === d.i) continue;
       if (o.q.includes(a)) problems.push(`ответ пункта ${d.i + 1} (упр. ${d.ex}) виден в тексте пункта ${o.i + 1} (упр. ${o.ex})`);
     }
+  }
+
+  // 7. Варианты через слеш остались в тексте вопроса (должны быть кнопками, а не частью задания)
+  for (const d of drills) {
+    const qt = strip(d.q).replace(/\([^()]*\)/g, ""); // слеш в скобках — подсказка «(not / send)», не варианты
+    if (/\S\s+\/\s+\S/.test(qt) && d.type !== "recall") problems.push(`в вопросе пункта ${d.i + 1} (упр. ${d.ex}) остались варианты через слеш: «${qt.slice(0, 60)}»`);
+  }
+
+  // 8. Французская страница: у каждого пункта должен быть перевод, у ответа — чтение
+  // (правило Маргариты 09.12: «перевод и чтение везде»). Страница французская, если в ключах
+  // есть чтения русскими буквами [в квадратных скобках].
+  const isFr = (topic.exercises || []).some((ex) => /\[[а-яё]/i.test(strip(ex.answers)));
+  if (isFr) {
+    let noTr = 0, noRd = 0, first = "";
+    for (const d of drills) {
+      const qt = strip(d.q);
+      const hasRu = /[а-яё]/i.test(qt) || /[а-яё]/i.test(strip(d.tr || "")) || /[а-яё]/i.test(strip(d.note || ""));
+      const optsRu = (d.options || []).some((o) => /[а-яё]/i.test(strip(o)));
+      if (!hasRu && !optsRu) { noTr++; if (!first) first = qt.slice(0, 50); }
+      const ansLat = /[a-z]/i.test(strip((d.accept && d.accept[0]) || d.answer || (d.options && d.options[d.correct]) || ""));
+      if (ansLat && !d.rdA && !/[а-яё]/.test(strip(d.note || ""))) noRd++;
+    }
+    if (noTr) warn.push(`пунктов без перевода на русский: ${noTr} (первый: «${first}») — перевод должен быть у каждого`);
+    if (noRd) warn.push(`французских ответов без чтения русскими буквами: ${noRd} — чтение должно быть в ключе [в скобках]`);
   }
 
   const types = {};
