@@ -18,6 +18,7 @@
 // страницы плана; по умолчанию «Твой путь в английский»), NOTION_GRAMMAR_DB (id базы заданий).
 import { getStore } from "@netlify/blobs";
 import { buildLevel, assembleIndex, parseLevelPage, blocksToMarkdown, buildTopic } from "../lib/course-builder.mjs";
+import { buildTopicDrills } from "../lib/drill-builder.mjs";
 import { normalizeHomework } from "../lib/homework-normalizer.mjs";
 import { STUDENT_NOTION_SEED } from "../lib/student-notion-seed.mjs";
 import { PREP_ITEMS_A, PREP_ITEMS_B, COND_ITEMS, GERUND_PREP_ITEMS } from "../../data/grammar-extra.mjs";
@@ -407,7 +408,7 @@ async function runLessonRemind() {
   await store().setJSON(sentKey, { at: new Date().toISOString(), summary });
   console.log("[lessonRemind]", summary.join(" | "));
 }
-const STU_VERSION = 14; // менять при правке разбора — тогда страницы пересоберутся, даже если не менялись
+const STU_VERSION = 15; // менять при правке разбора — тогда страницы пересоберутся, даже если не менялись
 const STU_MAX_PAGES = 60;
 async function runStudent(body) {
   const chatId = String(body.chatId || "");
@@ -485,6 +486,12 @@ async function runStudent(body) {
             const li = (String(ex.html).match(/<li>/g) || []).length;
             if (!ex.answers && li >= 2) pgIssues.push(`«${title.slice(0, 60)}», упражнение ${ex.n}: ${li} пунктов без ключа — будет только для чтения`);
           }
+          // Пункты, не ставшие интерактивными (раньше были «Знала/Не знала»), в тренировку не попадают —
+          // преподаватель должен узнать сразу, а не от ученика (Маргарита, 09.12)
+          try {
+            const r = buildTopicDrills(topic);
+            if (r.stats && r.stats.dropped > 0) pgIssues.push(`«${title.slice(0, 60)}»: ${r.stats.dropped} пункт(ов) не стали интерактивными и выпали из тренировки — проверь формат пунктов и ключа`);
+          } catch (e) { /* не мешаем сборке */ }
         }
         topics.push({ id: pg.id, n: i + 1, emoji: topic.emoji, title, editedAt, createdAt, exercises: topic.exercises.length, withKey: topic.exercises.filter((e) => e.answers).length, theory: topic.sections.length > 0, ic, ...(pgIssues.length ? { issues: pgIssues } : {}) });
       } catch (e) { log.push(`«${pg.title.slice(0, 40)}»: не прочитана — ${String((e && e.message) || e).slice(0, 120)}`); }

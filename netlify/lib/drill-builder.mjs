@@ -913,10 +913,18 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
       // ключ «кю - по-английски кью не читаем» → ответ «кю»
       const ans = strip(String(key.main || "").split(/\s*\/\s*/)[0].split(/\s[—–-]\s|;/)[0].replace(/[.!?]$/, "").trim());
       const bare = (x) => norm(String(x).replace(/\s*\([^()]*\)/g, ""));
-      const k = opts.findIndex((o) => norm(o) === norm(ans) || bare(o) === bare(ans));
+      let k = opts.findIndex((o) => norm(o) === norm(ans) || bare(o) === bare(ans));
+      // ключ «читается (длинное пояснение)» против опций «буква l читается / не читается»:
+      // ответ — хвост опции; опцию-отрицание того же хвоста не путаем с ним (Маргарита, 09.12)
+      if (k < 0) {
+        const a = bare(ans);
+        const cand = opts.map((o, i) => [bare(o), i]).filter(([b]) => b.endsWith(" " + a) && b !== "не " + a && !b.endsWith(" не " + a));
+        if (a && cand.length === 1) k = cand[0][1];
+      }
       if (opts.length >= 2 && opts.length <= 5 && k >= 0) {
         const nm = String(key.text || "").match(/\s[—–-]\s+(.*)$/);
-        return { ...base, type: "choice", options: opts, correct: k, src: "inline", q: qHead, note: base.note || (nm ? nm[1].trim() : "") };
+        const pm = String(key.main || "").match(/\(([^()]{4,})\)/);
+        return { ...base, type: "choice", options: opts, correct: k, src: "inline", q: qHead, note: base.note || (nm ? nm[1].trim() : pm ? pm[1].trim() : "") };
       }
     }
   }
@@ -1062,6 +1070,44 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
   if (blanks === 1 && meta.geo && /^(the|—|-|–|∅|no article|без артикля)$/i.test(key.main.trim())) {
     const isThe = /^the$/i.test(key.main.trim());
     return { ...base, type: "choice", options: ["the", "без артикля"], correct: isThe ? 0 : 1, src: "geo" };
+  }
+  // Пункт со стрелкой: «задание → Вариант А / Вариант Б» (Маргарита, 09.12). Варианты — ТОЛЬКО из пункта,
+  // своих не придумываем. Полные французские фразы с русским заданием — сборка из слов; короткие
+  // варианты (чтения, формы) — кнопки. Текст вариантов из вопроса убирается.
+  {
+    const am = qText.match(/^(.{2,100}?)\s*(?:→|->)\s*(.+)$/s);
+    if (am && !key.fix) {
+      const vars = am[2].split(/\s+\/\s+/).map((x) => x.trim().replace(/[.!?]$/, "")).filter(Boolean);
+      if (vars.length >= 2 && vars.length <= 5 && vars.every((v) => v.split(/\s+/).length <= 12)) {
+        const ans = String(key.main || key.full || "").split(/\s*\(/)[0].replace(/\s*\[[^\]]*\]\s*$/, "").replace(/[.!?]\s*$/, "").trim();
+        const k = vars.findIndex((v) => norm(v) === norm(ans));
+        if (k >= 0 && ans) {
+          const head = am[1].trim();
+          const fullFr = vars.every((v) => !/[а-яё]/i.test(v) && v.split(/\s+/).length >= 3);
+          if (fullFr && /[а-яё]/i.test(head)) {
+            // «зимой нет дождя → En hiver, ...»: русское задание, сборка верной фразы, слова второй — ловушки
+            const tiles = vars[k].split(/\s+/);
+            const low = tiles.map((x) => x.toLowerCase().replace(/[.,!?]/g, ""));
+            const traps = [...new Set(vars.filter((_, ix) => ix !== k).flatMap((w) => w.split(/\s+/)))].map((w) => w.replace(/[.,!?]$/, "")).filter((w) => w && !low.includes(w.toLowerCase())).slice(0, 4);
+            return { ...base, tr: "", type: "build", mode: "ab", q: escHtml(head.replace(/^[а-яё]/, (c) => c.toUpperCase())), answer: vars[k], accept: [vars[k]], tiles, end: "", traps, wrongFull: vars.filter((_, ix) => ix !== k).join(" / ") };
+          }
+          return { ...base, type: "choice", options: vars, correct: k, src: "arrow", q: escHtml(head) + " → …" };
+        }
+      }
+    }
+  }
+  // Пропуск «...» с вариантами хвостом: «Il fait ... (жарко) chaud / froid» — кнопки из этих вариантов,
+  // хвост со слешем из вопроса убирается, подсказка в скобках остается (Маргарита, 09.12)
+  if (blanks === 1 && !key.fix) {
+    const tm = qText.match(/^(.*?[….]\s*.*?)\s((?:[A-Za-zÀ-ÿ'’-]+\s?){1,4}(?:\s*\/\s*(?:[A-Za-zÀ-ÿ'’-]+\s?){1,4}){1,4})\s*$/s);
+    if (tm && /\.{3}|…/.test(tm[1])) {
+      const vars = tm[2].split(/\s*\/\s*/).map((x) => x.trim()).filter(Boolean);
+      const ans = String(key.main || "").split(/\s*\(/)[0].replace(/\s*\[[^\]]*\]\s*$/, "").replace(/[.!?]\s*$/, "").trim();
+      const k = vars.findIndex((v) => norm(v) === norm(ans));
+      if (vars.length >= 2 && vars.length <= 5 && k >= 0) {
+        return { ...base, type: "choice", options: vars, correct: k, src: "tail", q: escHtml(tm[1].trim()) };
+      }
+    }
   }
   // Пункт «(подсказка) Вариант А / Вариант Б» из полных фраз, ключ — одна из них (Маргарита, 08.12):
   // вопрос — русский перевод или подсказка, сборка верной фразы из слов; слова второй фразы — ловушки.
@@ -1409,5 +1455,26 @@ export function buildTopicDrills(topic) {
     }
   }
   for (const d of drills) stripOptionsFromQ(d);
+  // «Знала / Не знала» убраны вообще (Маргарита, 09.12): пункт, который не стал интерактивным,
+  // в тренировку ученика не попадает. stats.dropped — для чекера и алерта преподавателю.
+  stats.dropped = 0;
+  if (topic.source === "notion-student") {
+    for (let i = drills.length - 1; i >= 0; i--) {
+      if (drills[i].type === "recall") { drills.splice(i, 1); stats.dropped++; }
+    }
+    // Одинаковые правила подряд выдают ответ (фонетика: читается/не читается парами) — миксуем
+    // пункты внутри упражнения, если все они одиночные самодостаточные вопросы (Маргарита, 09.12).
+    // Перемешивание стабильное (по id), чтобы порядок не прыгал между пересборками.
+    const seed = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
+    const groups = new Map();
+    drills.forEach((d, i) => { const g = groups.get(d.ex) || []; g.push(i); groups.set(d.ex, g); });
+    for (const idx of groups.values()) {
+      const items = idx.map((i) => drills[i]);
+      const ok = items.length >= 5 && items.every((d) => !d.step && !d.full && ["choice", "type", "build"].includes(d.type));
+      if (!ok) continue;
+      const order = items.map((d, j) => [seed(d.id) ^ (j * 2654435761 >>> 0), j]).sort((a, b) => a[0] - b[0]).map((p) => p[1]);
+      idx.forEach((pos, j) => { drills[pos] = items[order[j]]; });
+    }
+  }
   return { drills, leads, stats };
 }

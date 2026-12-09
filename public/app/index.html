@@ -2050,7 +2050,7 @@
       // перевод: несовпадение — не ошибка, без «error»-вибрации, просто показываем ключ; параллельно зовем ИИ
       if (d.mode === "translate" && !hit) { st.result = false; haptic("medium"); drillAiStart(d, st); renderStudy(); return; }
       finish(hit); if (d.mode === "translate") drillAiStart(d, st); renderStudy(); };
-    if (inp) { inp.addEventListener("input", () => { st.typed = inp.value; }); inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); tcheck(); } }); if (!st.checked) setTimeout(() => { try { inp.focus({ preventScroll: true }); } catch (err) {} }, 50); }
+    if (inp) { inp.addEventListener("input", () => { st.typed = inp.value; }); inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); tcheck(); } }); if (!st.checked) { try { inp.focus({ preventScroll: true }); } catch (err) {} setTimeout(() => { try { if (document.activeElement !== inp) inp.focus({ preventScroll: true }); } catch (err) {} }, 50); } }
     const tc = root.querySelector("#dr-tcheck"); if (tc) tc.addEventListener("click", tcheck);
     const gu = root.querySelector("#dr-giveup"); if (gu) gu.addEventListener("click", () => { st.typed = ""; st.checked = true; if (d.mode === "translate") { st.result = false; haptic(); } else finish(false); renderStudy(); });
     const own = root.querySelector("#dr-own"); if (own) own.addEventListener("click", () => { haptic("medium"); onDone(true); });
