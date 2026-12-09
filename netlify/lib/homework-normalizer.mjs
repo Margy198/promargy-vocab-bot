@@ -57,7 +57,9 @@ function markAnswer(line, gap) {
   const body = m[2].trim();
   if (/<b>|❌|✅/.test(body)) return line;
   if (/^(верно|ошибки нет|без ошибок|правильно|correct|no mistakes?)[.!]?$/i.test(strip(body))) return `${m[1]}✅ верно`;
-  const cuts = [...body.matchAll(/\s[—–]\s/g)].map((x) => x.index);
+  // тире внутри скобки — часть пояснения («pas (па, а page — паж)»), по нему не режем
+  const inParen = (i) => { let d = 0; for (let k = 0; k < i; k++) { if (body[k] === "(") d++; else if (body[k] === ")") d--; } return d > 0; };
+  const cuts = [...body.matchAll(/\s[—–]\s/g)].map((x) => x.index).filter((i) => !inParen(i));
   let at = -1;
   if (gap && cuts.length) at = cuts[0];
   else {
