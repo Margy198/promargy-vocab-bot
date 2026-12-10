@@ -905,6 +905,12 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
       let body = dm[2];
       const am = body.match(/^(.*?)\s*(?:→|->)\s*(.+)$/);
       if (am && am[2].includes("/")) { qHead = `${cleanHtml(dm[1])} — ${cleanHtml(am[1].trim())} → …`; body = am[2]; }
+      // «bureau — офис — бюро / бюреау / бюрё»: русский перевод между словом и вариантами — в вопрос,
+      // а не в первую опцию (Маргарита, 10.12)
+      {
+        const pm2 = body.match(/^([а-яё][^/]*?)\s[—–-]\s(.+)$/i);
+        if (pm2 && pm2[2].includes(" / ") && !/[а-яё]/i.test(dm[1])) { qHead = `${cleanHtml(dm[1])} (${cleanHtml(pm2[1].trim())}) — …`; body = pm2[2]; }
+      }
       const raw = body.split(/\s+\/\s+/).map((x) => x.trim()).filter(Boolean);
       // буквенные метки «а) … б) …» убираем только если они есть у всех вариантов
       const lab = /^\(?[a-cа-в]\)\s*/i;
@@ -920,6 +926,13 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
         const a = bare(ans);
         const cand = opts.map((o, i) => [bare(o), i]).filter(([b]) => b.endsWith(" " + a) && b !== "не " + a && !b.endsWith(" не " + a));
         if (a && cand.length === 1) k = cand[0][1];
+      }
+      // опции «слово — перевод», ключ «слово — чтение» («cabane — хижина» против «cabane — кабан»):
+      // совпадение по слову до тире (Маргарита, 10.12)
+      if (k < 0) {
+        const head = (x) => norm(String(x).split(/\s[—–-]\s/)[0]);
+        const cand = opts.map((o, i) => [head(o), i]).filter(([h]) => h && h === norm(ans));
+        if (norm(ans) && cand.length === 1) k = cand[0][1];
       }
       if (opts.length >= 2 && opts.length <= 5 && k >= 0) {
         const nm = String(key.text || "").match(/\s[—–-]\s+(.*)$/);
@@ -1430,8 +1443,17 @@ export function buildTopicDrills(topic) {
         const ans = ansOf(d); if (!short(ans)) return;
         const pool = poolAll.filter((x) => script(x) === script(ans)); if (pool.length < 3) return;
         const okSet = new Set([ans, ...(parseKey(d.key).alts || [])].map((x) => x.toLowerCase()));
+        // «robe — платье — «робэ» → …»: неверное чтение уже названо в пункте — оно и есть ловушка,
+        // чужие чтения других слов не берем (Маргарита, 10.12)
+        const qt0 = htmlToText(d.q);
+        const em = qt0.match(/«([а-яё̀-ͯ\s-]{2,25})»\s*(?:→|->)\s*(?:…|\.{3})\s*$/i);
+        if (script(ans) === "cyr" && em && em[1].trim().toLowerCase() !== ans.toLowerCase()) {
+          const w0 = (qt0.match(/^([A-Za-zÀ-ÿœŒ'’-]{2,30})\b/) || [])[1];
+          const extra = w0 ? readingWrongs(w0, ans).filter((x) => !okSet.has(x.toLowerCase()) && x.toLowerCase() !== em[1].trim().toLowerCase()).slice(0, 1) : [];
+          stats[d.type]--; Object.assign(d, { type: "choice", options: [ans, em[1].trim(), ...extra], correct: 0, src: "fixread", accept: [...okSet] }); delete d.answer; stats.choice++; return;
+        }
         // чтение русскими буквами: неверные варианты — от того же слова, а не чужие чтения
-        const qw = (htmlToText(d.q).match(/^([A-Za-zÀ-ÿ'’-]{2,30})(?:\s*[—–-]\s*(…|\.{3}|_{2,}))?\s*$/) || [])[1];
+        const qw = (qt0.match(/^([A-Za-zÀ-ÿ'’-]{2,30})(?:\s*[—–-]\s*(…|\.{3}|_{2,}))?\s*$/) || [])[1];
         if (script(ans) === "cyr" && qw) {
           const rw = readingWrongs(qw, ans).filter((x) => !okSet.has(x.toLowerCase()));
           if (rw.length >= 1) { stats[d.type]--; Object.assign(d, { type: "choice", options: [ans, ...rw], correct: 0, src: "read", accept: [...okSet] }); delete d.answer; stats.choice++; return; }
@@ -1439,8 +1461,10 @@ export function buildTopicDrills(topic) {
         const others = pool.filter((x) => !okSet.has(x));
         if (others.length < 2) return;
         // берем соседей по кругу — детерминированно, без повторов
-        const wrongs = []; for (let step = 1; step <= pool.length && wrongs.length < 3; step++) { const c = pool[(pool.indexOf(ans.toLowerCase()) + step + pool.length) % pool.length]; if (c && !okSet.has(c) && !wrongs.includes(c)) wrongs.push(c); }
+        let wrongs = []; for (let step = 1; step <= pool.length && wrongs.length < 3; step++) { const c = pool[(pool.indexOf(ans.toLowerCase()) + step + pool.length) % pool.length]; if (c && !okSet.has(c) && !wrongs.includes(c)) wrongs.push(c); }
         if (wrongs.length < 2) return;
+        // ключ «АБГ» прописными — ловушки в том же регистре, иначе ответ виден по регистру
+        if (ans === ans.toUpperCase() && /[А-ЯA-Z]/.test(ans)) wrongs = wrongs.map((w) => w.toUpperCase());
         stats[d.type]--; Object.assign(d, { type: "choice", options: [ans, ...wrongs], correct: 0, src: "sib", accept: [...okSet] }); delete d.answer; stats.choice++;
       });
     }
