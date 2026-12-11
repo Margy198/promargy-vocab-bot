@@ -1122,6 +1122,59 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
       }
     }
   }
+  // Альтернатива внутри предложения без скобок: «My passport expires / ends in March, …» — ключ
+  // называет одну из частей (или «оба»). Границы альтернатив находим по парным словам
+  // (expires/ends, has/have, close/closed), слеш заменяем на выбор кнопками (Маргарита, 11.12)
+  if (!blanks) {
+    const sl = [...qText.matchAll(/\s\/\s/g)].map((m) => m.index).filter((ix) => { let d = 0; for (let k2 = 0; k2 < ix; k2++) { if (qText[k2] === "(") d++; else if (qText[k2] === ")") d--; } return d <= 0; });
+    if (sl.length === 1) {
+      const leftAll = qText.slice(0, sl[0]), rightAll = qText.slice(sl[0] + 3);
+      const W = (s) => String(s).trim().split(/\s+/).filter(Boolean);
+      const Lw = W(leftAll), Rw = W(rightAll);
+      const base0 = (w) => String(w).toLowerCase().replace(/[^a-zа-яё'-]/gi, "");
+      const pair = (a, b) => { a = base0(a); b = base0(b); if (!a || !b) return false; if (a === b) return true; let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++; return p >= 3 || (p >= 2 && Math.min(a.length, b.length) <= 4); };
+      // пары с потреблением: повторное «the» не считается дважды
+      const pairs = (A, B) => { const used = B.map(() => false); let n = 0; for (const w of A) { const j = B.findIndex((v, ix) => !used[ix] && pair(w, v)); if (j >= 0) { used[j] = true; n++; } } return n; };
+      const ans = String(key.main || "").split(/\s*\(/)[0].replace(/\s*\[[^\]]*\]\s*$/, "").split(/\s[—–]\s/)[0].replace(/[.!?]\s*$/, "").trim();
+      const nrm = (s) => norm(String(s));
+      const isBoth = /^оба(?![а-яёa-z])/i.test(ans) || /^\s*оба(?![а-яёa-z])/i.test(String(key.text || ""));
+      let L = null, R = null;
+      if (!key.fix || isBoth) {
+        if (!isBoth && ans && nrm(leftAll).endsWith(nrm(ans)) && Lw.length) {
+          L = Lw.slice(Math.max(0, Lw.length - W(ans).length)).join(" ");
+          if (Rw.length && nrm(Rw[0]) === nrm(Lw[0]) && Lw.length <= 7) L = leftAll.trim(); // параллель от начала фразы
+          const lw = W(L); let bn = Math.min(lw.length, Rw.length), bs = -1;
+          for (let n = 1; n <= Math.min(Rw.length, lw.length + 3); n++) { const s = pairs(Rw.slice(0, n), lw); if (s > bs || (s === bs && Math.abs(n - lw.length) < Math.abs(bn - lw.length))) { bs = s; bn = n; } }
+          R = Rw.slice(0, bn).join(" ");
+        } else if (!isBoth && ans && nrm(rightAll).startsWith(nrm(ans)) && Rw.length) {
+          R = Rw.slice(0, Math.min(W(ans).length, Rw.length)).join(" ");
+          const rw = W(R); let bn = Math.min(rw.length, Lw.length), bs = -1;
+          for (let n = 1; n <= Math.min(Lw.length, rw.length + 3); n++) { const s = pairs(Lw.slice(Lw.length - n), rw); if (s > bs || (s === bs && Math.abs(n - rw.length) < Math.abs(bn - rw.length))) { bs = s; bn = n; } }
+          L = Lw.slice(Lw.length - bn).join(" ");
+        } else if (isBoth && Lw.length && Rw.length) {
+          let bn = 1, bs = -1;
+          for (let n = 1; n <= Math.min(6, Lw.length, Rw.length); n++) { const s = pairs(Lw.slice(Lw.length - n), Rw.slice(0, n)); if (s > bs) { bs = s; bn = n; } }
+          const rw0 = Rw.slice(0, bn); let start = Lw.length - bn;
+          while (start < Lw.length - 1 && !rw0.some((v) => pair(Lw[start], v))) start++; // «ministry close» → «close»
+          while (start > 0 && rw0.some((v) => pair(Lw[start - 1], v))) start--; // «of reading…» → «tired of reading…»
+          L = Lw.slice(start).join(" "); R = rw0.join(" ");
+        }
+      }
+      if (L && R && W(L).length <= 8 && W(R).length <= 8) {
+        const qNew = (leftAll.slice(0, leftAll.length - L.length).trimEnd() + " … " + rightAll.slice(R.length).trimStart()).trim().replace(/\s+/g, " ");
+        // от предложения должно остаться хотя бы два слова, иначе вопрос теряет смысл
+        if (W(qNew.replace("…", " ")).length < 2) L = null;
+      }
+      if (L && R && W(L).length <= 8 && W(R).length <= 8) {
+        const qNew = (leftAll.slice(0, leftAll.length - L.length).trimEnd() + " … " + rightAll.slice(R.length).trimStart()).trim().replace(/\s+/g, " ");
+        const opts = [L.replace(/[.,!?]+$/, ""), R.replace(/[.,!?]+$/, "")];
+        if (wantBoth) opts.push("оба");
+        const k = isBoth ? opts.length - 1 : nrm(leftAll).endsWith(nrm(ans)) ? 0 : 1;
+        const nm = String(key.text || "").match(/\s[—–]\s+(.*)$/);
+        return { ...base, type: "choice", options: opts, correct: k, src: "midalt", q: escHtml(qNew), note: base.note || (nm ? nm[1].trim() : "") };
+      }
+    }
+  }
   // Пункт «(подсказка) Вариант А / Вариант Б» из полных фраз, ключ — одна из них (Маргарита, 08.12):
   // вопрос — русский перевод или подсказка, сборка верной фразы из слов; слова второй фразы — ловушки.
   // Без русской подсказки — выбор из целых фраз кнопками. Полный текст с « / » в вопросе не показываем.
