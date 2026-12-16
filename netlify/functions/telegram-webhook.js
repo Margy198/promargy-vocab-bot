@@ -24,7 +24,7 @@ import { PREP_ITEMS_A, PREP_ITEMS_B, COND_ITEMS, GERUND_PREP_ITEMS } from "../..
 // Индексы курса и тем по интересам попадают в бандл статически (не зависят от included_files)
 import COURSE_INDEX from "../../data/course/index.mjs";
 import { guideMenu, guideFromCallback, helpMenu, helpFromCallback, say, ONBOARD_HELLO, ONBOARD_DONE, WELCOME, onboardQuestion } from "../lib/guide.mjs";
-import { STUDENT_NOTION_SEED } from "../lib/student-notion-seed.mjs";
+import { STUDENT_NOTION_SEED, webStudent } from "../lib/student-notion-seed.mjs";
 import { buildTopicDrills } from "../lib/drill-builder.mjs";
 import { dropTranslation } from "../lib/course-builder.mjs";
 import INTEREST_INDEX from "../../data/interests/index.mjs";
@@ -11675,6 +11675,19 @@ async function handleMessage(message) {
     await tg("sendMessage", { chat_id: chatId, text: await notionReport() });
     return;
   }
+  if (/^\/weblink(@\w+)?(\s|$)/i.test(text)) {
+    // /weblink имя — постоянная ссылка на приложение для веб-ученика (без Telegram, например в WhatsApp)
+    if (!(await isAdmin(chatId))) { await tg("sendMessage", { chat_id: chatId, text: "Эта команда недоступна." }); return; }
+    const arg = text.replace(/^\/weblink(@\w+)?\s*/i, "").trim().toLowerCase();
+    const webs = STUDENT_NOTION_SEED.filter((r) => r.web);
+    const w = arg ? webs.find((r) => String(r.name || "").toLowerCase().includes(arg)) : (webs.length === 1 ? webs[0] : null);
+    if (!w) { await tg("sendMessage", { chat_id: chatId, text: webs.length ? `Кому ссылку? Веб-ученики: ${webs.map((r) => r.name).join(", ")}.\nНапример: /weblink ${webs[0].name}` : "Веб-учеников пока нет (web: true в student-notion-seed.mjs)." }); return; }
+    const base = (process.env.MINI_APP_URL || process.env.URL || "").replace(/\/+$/, "") + (process.env.MINI_APP_URL ? "" : "/app/");
+    const exp = Date.now() + 5 * 365 * 24 * 3600 * 1000; // 5 лет: ссылка личная и постоянная
+    const link = `${base}?t=${encodeURIComponent(`${w.chatId}.${exp}.${signAppToken(w.chatId, exp)}`)}`;
+    await tg("sendMessage", { chat_id: chatId, text: `Постоянная ссылка на приложение для «${w.name}» (действует 5 лет, перешли ему в WhatsApp):\n\n${link}\n\nОткрывается в любом браузере; на телефоне можно «Добавить на экран Домой». Уведомления о его новых заданиях будут приходить тебе сюда — пересылай ему сама.` });
+    return;
+  }
   if (/^\/pages(@\w+)?(\s|$)/i.test(text)) {
     // /pages — сводка упражнений из Notion по всем ученикам; /pages имя — список страниц одного ученика
     if (!(await isAdmin(chatId))) { await tg("sendMessage", { chat_id: chatId, text: "Эта команда недоступна." }); return; }
@@ -12249,9 +12262,10 @@ async function sendStudentTaskNotice(chatId) {
   let note = null; try { note = await courseStore().get(stuKey(chatId, "notify"), { type: "json" }); } catch (e) { note = null; }
   if (!note || !Array.isArray(note.pages) || !note.pages.length) return false;
   try { await courseStore().delete(stuKey(chatId, "notify")); } catch (e) { /* не критично */ }
-  const identity = await readIdentity(chatId);
-  if (!identity || (identity.approved === false && !identity.phrasesAccess)) return false;
-  if (!(await readStuLink(chatId))) return false;
+  const web = webStudent(chatId); // веб-ученик: гейты Telegram к нему не относятся
+  const identity = (await readIdentity(chatId)) || (web ? {} : null);
+  if (!web && (!identity || (identity.approved === false && !identity.phrasesAccess))) return false;
+  if (!web && !(await readStuLink(chatId))) return false;
   const formal = !!identity.formal; const pages = note.pages.slice(0, 5);
   const newOnes = note.pages.filter((p) => !p.added); // added — страница не новая, в нее добавились упражнения
   const head = !newOnes.length
@@ -12261,6 +12275,13 @@ async function sendStudentTaskNotice(chatId) {
   const plural = (n, f) => `${n} ${f[n % 10 === 1 && n % 100 !== 11 ? 0 : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 1 : 2]}`;
   const list = pages.map((p) => `• ${String(p.title || "").slice(0, 120)}${p.added ? ` — еще ${plural(p.added, ["упражнение", "упражнения", "упражнений"])}` : ""}`).join("\n") + (note.pages.length > pages.length ? "\n…" : "");
   const tail = formal ? "Откройте «Учеба → Задания из Notion» в приложении." : "Открой «Учеба → Задания из Notion» в приложении.";
+  // Веб-ученик без Telegram: уведомление пересылаем преподавателю, текст готов для WhatsApp
+  if (web) {
+    const fwd = `📨 Для «${web.name}» (перешли в WhatsApp):\n\n${head}\n\n${list}\n\nОткрой приложение по своей ссылке — задания уже там.`;
+    let ok = false; let ids = null; try { ids = await adminStore().list(); } catch (e) { ids = null; }
+    for (const e of (ids && ids.blobs) || []) { try { const r = await tg("sendMessage", { chat_id: e.key, text: fwd }); ok = ok || !!(r && r.ok); } catch (err) { /* следующему */ } }
+    return ok;
+  }
   const appUrl = miniAppUrl(chatId);
   const url = appUrl ? appUrl + (appUrl.includes("?") ? "&" : "?") + "page=study&go=mine" : "";
   try { await tg("sendMessage", { chat_id: chatId, text: `${head}\n\n${list}\n\n${tail}`, ...(url ? { reply_markup: { inline_keyboard: [[{ text: "Открыть задания", web_app: { url } }]] } } : {}) }); return true; }
@@ -12277,6 +12298,14 @@ async function sendPronNotice(chatId) {
   const you = (a, b) => (formal ? b : a);
   const list = note.fresh.slice(0, 5).join(", ");
   const text = `🗣 ${note.fresh.length === 1 ? "Новое слово" : "Новые слова"} на произношение: ${list}.\n\n${you("Повтори", "Повторите")} все произношение — в упражнении сейчас ${note.total} ${pluralRu(note.total, ["слово", "слова", "слов"])}, новая ошибка — повод пройти его целиком.`;
+  // Веб-ученик без Telegram: пересылаем преподавателю для WhatsApp
+  const web = webStudent(chatId);
+  if (web) {
+    const fwd = `📨 Для «${web.name}» (перешли в WhatsApp):\n\n${text}`;
+    let ok = false; let ids = null; try { ids = await adminStore().list(); } catch (e) { ids = null; }
+    for (const e of (ids && ids.blobs) || []) { try { const r = await tg("sendMessage", { chat_id: e.key, text: fwd }); ok = ok || !!(r && r.ok); } catch (err) { /* следующему */ } }
+    return ok;
+  }
   const appUrl = miniAppUrl(chatId);
   const u = appUrl ? appUrl + (appUrl.includes("?") ? "&" : "?") + "page=study&go=pron" : "";
   const res = await tg("sendMessage", { chat_id: chatId, text, ...(u ? { reply_markup: { inline_keyboard: [[{ text: "Повторить произношение", web_app: { url: u } }]] } } : {}) });
@@ -12348,8 +12377,9 @@ async function sendLessonReminder(chatId) {
   let note = null; try { note = await courseStore().get(stuKey(chatId, "lesson"), { type: "json" }); } catch (e) { note = null; }
   if (!note || !note.date) return false;
   try { await courseStore().delete(stuKey(chatId, "lesson")); } catch (e) {}
-  const identity = await readIdentity(chatId);
-  if (!identity || (identity.approved === false && !identity.phrasesAccess)) return false;
+  const web = webStudent(chatId); // веб-ученик: напоминание уходит преподавателю, гейт Telegram не нужен
+  const identity = (await readIdentity(chatId)) || (web ? {} : null);
+  if (!web && (!identity || (identity.approved === false && !identity.phrasesAccess))) return false;
   const formal = !!identity.formal; const undone = Array.isArray(note.undone) ? note.undone.slice(0, 5) : [];
   const when = note.time ? `завтра в ${note.time}` : "завтра";
   let text;
@@ -12358,6 +12388,13 @@ async function sendLessonReminder(chatId) {
     text = `📅 Урок ${when}.\n\n${formal ? "Не сделано заданий" : "Не сделано заданий"}: ${note.undoneTotal || undone.length}\n${list}\n\n${formal ? "Успеете пройти их в приложении до урока." : "Успеешь пройти их в приложении до урока."}`;
   } else {
     text = `📅 Урок ${when}. ${formal ? "Все задания из Notion сделаны — отлично 👍" : "Все задания из Notion сделаны — отлично 👍"}`;
+  }
+  // Веб-ученик без Telegram: напоминание пересылаем преподавателю для WhatsApp
+  if (web) {
+    const fwd = `📨 Для «${web.name}» (перешли в WhatsApp):\n\n${text}`;
+    let ok = false; let ids = null; try { ids = await adminStore().list(); } catch (e) { ids = null; }
+    for (const e of (ids && ids.blobs) || []) { try { const r = await tg("sendMessage", { chat_id: e.key, text: fwd }); ok = ok || !!(r && r.ok); } catch (err) { /* следующему */ } }
+    return ok;
   }
   const appUrl = miniAppUrl(chatId);
   const url = appUrl ? appUrl + (appUrl.includes("?") ? "&" : "?") + "page=study&go=mine" : "";
@@ -12879,7 +12916,15 @@ async function handleAppApi(body) {
   const user = verifyInitData(body.initData) || verifyAppToken(body.appToken);
   if (!user || !user.id) return appJson({ ok: false, error: "auth" }, 401);
   const chatId = user.id;
-  const identityRaw = await readIdentity(chatId);
+  let identityRaw = await readIdentity(chatId);
+  // Веб-ученик (без Telegram, вход по постоянной ссылке): учетная запись заводится
+  // при первом входе, чтобы его пускал тот же гейт, что и остальных
+  if (!identityRaw && webStudent(chatId)) {
+    const w = webStudent(chatId);
+    identityRaw = await updateIdentity(chatId, (cur) => ({ ...cur, registeredName: w.name, approved: true, via: "weblink", formal: false, registeredAt: new Date().toISOString() }));
+    // и сразу привязываем его страницу Notion, чтобы задания появились без кнопки «Привязать страницы»
+    try { if (!(await readStuLink(chatId))) await courseStore().setJSON(stuKey(chatId, "link"), { pageId: w.pageId, url: `https://www.notion.so/${w.pageId}`, by: "weblink", at: new Date().toISOString(), seed: true }); } catch (e) { /* привяжет кнопка */ }
+  }
   const identity = identityRaw || {};
   // Решение Маргариты 18.11.2026: в приложение пускаем тех же, кого пускает бот.
   // Бот не пускает только тех, у кого доступ явно закрыт (approved === false без пригласительной ссылки на фразы).

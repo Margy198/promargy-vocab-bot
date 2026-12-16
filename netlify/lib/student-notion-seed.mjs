@@ -21,4 +21,10 @@ export const STUDENT_NOTION_SEED = [
   { chatId: "279460529", pageId: "3c02f2f8690d80f7ac76f9313e3db67b", name: "Алина" },
   { chatId: "238242758", pageId: "40e2f2f8690d8042aa9cc75b00ca3450", name: "Павел" },
   { chatId: "1347576192", pageId: "3f52f2f8690d80699264e653bb24b7b3", name: "Дмитрий" },
+  // Веб-ученики (web: true): без Telegram, вход в приложение по постоянной ссылке /weblink.
+  // chatId — выдуманный номер 99XXXXXXXXXX, в Telegram таких учетных записей нет; уведомления
+  // о новых заданиях пересылаются преподавателю, а не ученику (он получает их в WhatsApp от Маргариты).
+  { chatId: "990000000001", pageId: "4382f2f8690d80ba9f31c7e29632c3f0", name: "Валерий", web: true },
 ];
+// Веб-ученик по chatId (или null)
+export const webStudent = (id) => STUDENT_NOTION_SEED.find((r) => r.web && String(r.chatId) === String(id)) || null;
