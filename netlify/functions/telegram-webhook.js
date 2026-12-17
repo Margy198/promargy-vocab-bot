@@ -8404,10 +8404,13 @@ function pickQuestionWord(vocab, wrongMap, seenEnSet, excludeSet, srs = null, to
   const unseenAndNotRecent = excludeSet && excludeSet.size ? unseen.filter((v) => !excludeSet.has(v.en)) : unseen;
 
   if (unseenAndNotRecent.length) {
-    const recent = recentLessonSet(vocab);
-    // 1) сначала слова последних уроков, 2) потом остальные — и там и там вперемешку, с приоритетом «пора повторить»
-    const fromRecent = unseenAndNotRecent.filter((v) => recent.has(v.en));
-    const stage = fromRecent.length ? fromRecent : unseenAndNotRecent;
+    // Новые слова идут строго от самого последнего урока к более ранним: пока не отработан
+    // последний урок, слова прошлых не показываются (Маргарита, 17.12). Дальше — остальные
+    // слова, с приоритетом «пора повторить».
+    const days = [...new Set(unseenAndNotRecent.map((v) => v.addedAt).filter(Boolean))].sort().reverse();
+    const recent = new Set(days.slice(0, RECENT_LESSONS));
+    let stage = unseenAndNotRecent;
+    for (const d of days) { if (!recent.has(d)) break; const sameDay = unseenAndNotRecent.filter((v) => v.addedAt === d); if (sameDay.length) { stage = sameDay; break; } }
     const due = srs && today ? stage.filter((v) => srsIsDue(srs, v.en, today)) : [];
     const pool = due.length ? due : stage;
     return { word: randomOf(pool), resetCycle: false };

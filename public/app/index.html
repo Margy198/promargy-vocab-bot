@@ -732,8 +732,8 @@
       <div class="row between" style="margin-bottom:14px"><div><h1>Словарь</h1><div class="muted">${v.total} ${plural(v.total, ["слово", "слова", "слов"])} · ${v.folders.length} ${plural(v.folders.length, ["папка", "папки", "папок"])}</div></div><button class="fab" id="add-words">${iconPlus()}</button></div>
       <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q" placeholder="Поиск по всем словам" value="${esc(state.query)}" /></div>
       ${v.total ? "" : `<div class="notice" style="margin-top:14px">Словарь пустой. Нажми + и вставь слова в формате «слово . перевод».</div>`}
-      <div class="folder card aqua" data-folder="*"><div><div class="t">Все слова</div><div class="pills"><span class="pill">${v.total}</span></div></div><button class="fab">${iconArrow()}</button></div>
       ${v.words.some((w) => w.addedAt) ? `<div class="folder card lavender" data-folder="@lessons"><div><div class="t">🗓 Слова с урока</div><div class="pills"><span class="pill">${lessonsOf2(v).filter((l) => l.date !== "none").length} ${plural(lessonsOf2(v).filter((l) => l.date !== "none").length, ["урок", "урока", "уроков"])} по датам</span></div></div><button class="fab">${iconArrow()}</button></div>` : ""}
+      <div class="folder card aqua" data-folder="*"><div><div class="t">Все слова</div><div class="pills"><span class="pill">${v.total}</span></div></div><button class="fab">${iconArrow()}</button></div>
       ${folders}
       <div class="muted" style="margin-top:16px;line-height:1.5">Папка появляется сама, когда ты добавляешь слова со строкой #название. Слово, которое уже есть, переезжает в эту папку.</div>`;
     root.querySelectorAll("[data-folder]").forEach((el) => el.addEventListener("click", () => { state.folder = el.dataset.folder; state.selected.clear(); renderVocab(); }));
@@ -777,6 +777,8 @@
     const lesson = isLessonKey(key) ? key.slice(8) : null;
     const title = lesson ? (lesson === "none" ? "Слова без даты урока" : `Урок ${lessonDateRu(lesson)}`) : key === "*" ? "Все слова" : folder ? folder.label : "Папка";
     let words = lesson ? v.words.filter((w) => (w.addedAt || "none") === lesson) : key === "*" ? v.words : v.words.filter((w) => (w.topic || "__general__") === key);
+    // Новые слова сверху: сначала последние уроки (addedAt по убыванию), слова без даты — в конце
+    if (!lesson) words = words.slice().sort((a, b) => String(b.addedAt || "").localeCompare(String(a.addedAt || "")));
     if (q) words = words.filter((w) => w.en.toLowerCase().includes(q) || (w.ru || "").toLowerCase().includes(q));
     const rows = words.map((w) => `<div class="word" data-en="${esc(w.en)}"><div class="cb ${state.selected.has(w.en) ? "on" : ""}">${state.selected.has(w.en) ? "✓" : ""}</div><span class="en">${esc(w.en)}${w.errors ? `<span class="n">×${w.errors}</span>` : ""}${w.due ? `<span class="due">повторить</span>` : ""}</span><span class="ru">${esc(w.ru || "")}</span></div>`).join("");
     const canRename = folder && !folder.isGeneral;
