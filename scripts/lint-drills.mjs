@@ -64,7 +64,11 @@ for (const f of files) {
         for (const w of opts.filter((_, i) => i !== d.correct)) {
           if (ok.has(low(w))) A.push(`${where(d)}: неверный вариант «${w}» указан в ключе как допустимый`);
           const pm = w.toLowerCase().match(/^(am|is|are|was|were|been|being|be)( not|n't)? ([a-z]+)$/);
-          if (pm && (PP.has(pm[3]) || /ed$/.test(pm[3]) || ADJ.has(pm[3]))) A.push(`${where(d)}: «${w}» может быть грамматичным (пассив или прилагательное)`);
+          // если сам ответ — пассив, пассив другого времени в вариантах — осознанная ловушка
+          // на выбор времени (с 18.12 генератор дает их только при маркере времени в пункте)
+          const corrLast = String(opts[d.correct] || "").toLowerCase().split(" ").pop();
+          const corrPassive = /^(am|is|are|was|were|has been|have been|had been|will be)( not|n't)? [a-z]+$/.test(String(opts[d.correct] || "").toLowerCase()) && (PP.has(corrLast) || /ed$/.test(corrLast));
+          if (pm && !corrPassive && (PP.has(pm[3]) || /ed$/.test(pm[3]) || ADJ.has(pm[3]))) A.push(`${where(d)}: «${w}» может быть грамматичным (пассив или прилагательное)`);
           if (/^did [a-z]+$/i.test(w) && !/ed$/.test(w)) {
             // did + базовая форма — эмфатическая, грамматичная
             const v = w.split(" ")[1]; if (!/^(went|came|saw|bought|took|made|gave|wrote|ate|drank|got|knew|said|told|found|left|met|ran|sat|spoke|swam|taught|won|began|slept|felt|forgot|sent|spent|paid|brought|caught|flew|drove|broke|chose|wore|lost|heard|kept|built|thought|understood|became|fell|grew|drew|threw|rode|rose|sang|rang|stood|sold|held|led|meant|woke|showed|stole|tore|fed|fought|lent|dug|bit|hid|froze|blew|shook|stuck|struck|hung|dealt|laid|sought|bent|swept|withdrew|overcame|undertook|arose|beat|shot|sank)$/i.test(v)) A.push(`${where(d)}: «${w}» — эмфатическое did, это не ошибка`);

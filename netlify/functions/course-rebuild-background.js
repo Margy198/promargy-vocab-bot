@@ -408,7 +408,7 @@ async function runLessonRemind() {
   await store().setJSON(sentKey, { at: new Date().toISOString(), summary });
   console.log("[lessonRemind]", summary.join(" | "));
 }
-const STU_VERSION = 16; // менять при правке разбора — тогда страницы пересоберутся, даже если не менялись
+const STU_VERSION = 17; // менять при правке разбора — тогда страницы пересоберутся, даже если не менялись
 const STU_MAX_PAGES = 60;
 async function runStudent(body) {
   const chatId = String(body.chatId || "");

@@ -286,33 +286,59 @@ export function verbDistractors(correct, ctx) {
   const base = guessBase(null, hint.verb) || (lastWord ? guessBase(lastWord) : null) || null;
   const out = [];
   const add = (...xs) => { for (const x of xs) if (x && x.toLowerCase() !== c && !out.includes(x)) out.push(x); };
+  // Ловушка из другого времени честна, только если в пункте есть маркер времени, который
+  // делает ответ единственным (since, yesterday, every day, right now...). Иначе такая
+  // грамматичная форма может оказаться вторым верным ответом — тогда ее не предлагаем.
+  const sent = `${ctx.sentence || ""} ${ctx.before || ""}`.toLowerCase();
+  const hasTimeMarker = /\b(since|for (the last|a while|an hour|two|three|four|five|six|seven|eight|nine|ten|\d)|yesterday|last (week|month|year|night|time|summer|winter|spring|autumn|friday|monday|tuesday|wednesday|thursday|saturday|sunday|october|november|december|january|february|march|april|may|june|july|august|september)|ago|every (day|week|month|year|morning|evening|night|winter|summer)|usually|always|often|sometimes|rarely|never|right now|at the moment|at that moment|already|yet|just|recently|lately|tomorrow|tonight|next (week|month|year|monday|time)|by the time|by (then|\d{4})|in (\d{4}|january|february|march|april|may|june|july|august|september|october|november|december)|on (monday|tuesday|wednesday|thursday|friday|saturday|sunday)|while|when (i|he|she|we|they|you)\b|as soon as|this (week|month|year|morning)|these days|so far|up to now|still)\b/i.test(sent);
+  const addT = (...xs) => { if (hasTimeMarker) add(...xs); };
   let m;
-  if ((m = c.match(/^(doesn't|does not) ([a-z]+)$/))) add(`don't ${m[2]}`, `doesn't ${third(m[2])}`);
-  else if ((m = c.match(/^(don't|do not) ([a-z]+)$/))) add(`doesn't ${m[2]}`, `don't ${third(m[2])}`);
-  else if ((m = c.match(/^(didn't|did not) ([a-z]+)$/))) add(`didn't ${past(m[2])}`, `don't ${past(m[2])}`);
+  // Ловушки из ДРУГИХ времен идут первыми: выбор формы одного времени слишком легкий —
+  // думать надо о выборе времени (Маргарита, 18.12)
+  if ((m = c.match(/^(doesn't|does not) ([a-z]+)$/))) { addT(`didn't ${m[2]}`, `hasn't ${pp(m[2]) || m[2]}`); add(`don't ${m[2]}`, `doesn't ${third(m[2])}`); }
+  else if ((m = c.match(/^(don't|do not) ([a-z]+)$/))) { addT(`didn't ${m[2]}`, `haven't ${pp(m[2]) || m[2]}`); add(`doesn't ${m[2]}`, `don't ${third(m[2])}`); }
+  else if ((m = c.match(/^(didn't|did not) ([a-z]+)$/))) { addT(`don't ${m[2]}`, `haven't ${pp(m[2]) || m[2]}`, `hadn't ${pp(m[2]) || m[2]}`); add(`didn't ${past(m[2])}`); }
   else if ((m = c.match(/^(am|is|are)( not|n't)? ([a-z]+ing)$/))) {
     const v = m[3]; const bb = base || v.replace(/ing$/, "");
+    const pres = m[1] === "are" ? bb : third(bb);
+    if (!m[2]) addT(pres, `${m[1] === "are" ? "were" : "was"} ${v}`); // Present/Past Simple против Continuous
     for (const b of BE_PRES) if (b !== m[1]) add(`${b}${m[2] || ""} ${v}`);
-    add(`${m[1]}${m[2] || ""} ${base || bb}`);
+    add(`${m[1]}${m[2] || ""} ${bb}`);
   } else if ((m = c.match(/^(was|were)( not|n't)? ([a-z]+ing)$/))) {
+    const bb = base || m[3].replace(/ing$/, "");
+    if (!m[2] && bb) addT(past(bb), `${m[1] === "was" ? "has" : "have"} been ${m[3]}`); // Past Simple и перфект против процесса
     add(`${m[1] === "was" ? "were" : "was"}${m[2] || ""} ${m[3]}`);
-    if (base) add(`${m[1]}${m[2] || ""} ${base}`);
+    if (bb) add(`${m[1]}${m[2] || ""} ${bb}`);
   } else if ((m = c.match(/^(has|have)( not|n't)? (been [a-z]+ing)$/))) {
+    const bb = base || m[3].replace(/^been /, "").replace(/ing$/, "");
+    if (bb) addT(`${m[1] === "has" ? "was" : "were"}${m[2] || ""} ${m[3].replace(/^been /, "")}`, m[2] ? `didn't ${bb}` : past(bb)); // Past Continuous / Past Simple
     add(`${m[1] === "has" ? "have" : "has"}${m[2] || ""} ${m[3]}`);
-    if (base) add(`${m[1]}${m[2] || ""} been ${base}`);
   } else if ((m = c.match(/^(has|have)( not|n't)? ([a-z]+)$/))) {
-    add(`${m[1] === "has" ? "have" : "has"}${m[2] || ""} ${m[3]}`);
     const b = base || guessBase(m[3]);
-    if (b) for (const w of badPP(b)) add(`${m[1]}${m[2] || ""} ${w}`);
+    // Past Simple и Past Perfect против Present Perfect — главная развилка, а не форма причастия
+    if (b) addT(m[2] ? `didn't ${b}` : past(b), `had${m[2] || ""} ${m[3]}`);
+    add(`${m[1] === "has" ? "have" : "has"}${m[2] || ""} ${m[3]}`);
+    if (b) { const w = badPP(b)[0]; if (w) add(`${m[1]}${m[2] || ""} ${w}`); }
   } else if ((m = c.match(/^had( not|n't)? ([a-z]+)$/))) {
     const b = base || guessBase(m[2]);
-    if (b) { for (const w of badPP(b)) add(`had${m[1] || ""} ${w}`); add(`had${m[1] || ""} ${b}`); }
-  } else if ((m = c.match(/^(will|won't|will not) ([a-z]+)$/))) add(`${m[1]} ${third(m[2])}`, `${m[1]} to ${m[2]}`);
-  else if ((m = c.match(/^would have ([a-z]+)$/))) { add(`would had ${m[1]}`); const b = base || guessBase(m[1]); if (b) for (const w of badPP(b)) add(`would have ${w}`); }
-  else if ((m = c.match(/^would( not|n't)? ([a-z]+)$/))) add(`would${m[1] || ""} ${third(m[2])}`, `would${m[1] || ""} to ${m[2]}`);
-  else if ((m = c.match(/^(is|are|was|were|has been|have been|had been|will be) ([a-z]+(ed|en|n|t))$/)) && base && pp(base) === m[2]) {
-    // пассив: is made → is make, is maked («is clean», «is open» — прилагательные, не предлагаем)
-    if (!ADJ_VERB.has(base)) add(`${m[1]} ${base}`); for (const w of badPP(base)) add(`${m[1]} ${w}`);
+    // Past Simple (knew) и Present Perfect (have known) против Past Perfect — думаем о времени
+    if (b) addT(m[1] ? `didn't ${b}` : past(b), `have${m[1] || ""} ${m[2]}`);
+    if (b) { const w = badPP(b)[0]; if (w) add(`had${m[1] || ""} ${w}`); add(`had${m[1] || ""} ${b}`); }
+  } else if ((m = c.match(/^(will|won't|will not) ([a-z]+)$/))) {
+    addT(third(m[2]), m[1] === "will" ? `would ${m[2]}` : `wouldn't ${m[2]}`); // Present Simple (после if/when) и would
+    add(`${m[1]} ${third(m[2])}`, `${m[1]} to ${m[2]}`);
+  } else if ((m = c.match(/^would have ([a-z]+)$/))) {
+    const b = base || guessBase(m[1]);
+    if (b) addT(`would ${b}`, `had ${m[1]}`); // вторая/третья условные путаются
+    add(`would had ${m[1]}`); if (b) { const w = badPP(b)[0]; if (w) add(`would have ${w}`); }
+  } else if ((m = c.match(/^would( not|n't)? ([a-z]+)$/))) {
+    addT(`will${m[1] || ""} ${m[2]}`.replace("will not", "won't"), m[1] ? `wouldn't have ${pp(m[2]) || m[2]}` : `would have ${pp(m[2]) || m[2]}`); // согласование will/would и условные
+    add(`would${m[1] || ""} ${third(m[2])}`, `would${m[1] || ""} to ${m[2]}`);
+  } else if ((m = c.match(/^(is|are|was|were|has been|have been|had been|will be) ([a-z]+(ed|en|n|t))$/)) && base && pp(base) === m[2]) {
+    // пассив: сначала то же в другом времени (was kept / is kept / has been kept), потом is make / is maked
+    const alt = { "is": ["was", "has been"], "are": ["were", "have been"], "was": ["is", "has been"], "were": ["are", "have been"], "has been": ["was", "is"], "have been": ["were", "are"], "had been": ["was", "has been"], "will be": ["is", "was"] }[m[1]] || [];
+    for (const a of alt) addT(`${a} ${m[2]}`);
+    if (!ADJ_VERB.has(base)) add(`${m[1]} ${base}`); const w = badPP(base)[0]; if (w) add(`${m[1]} ${w}`);
   } else if (base === "be" && c === "be") {
     // «that every form be signed»: «is signed» в британском тоже допустимо — не предлагаем
     add("being", "to be");
@@ -342,6 +368,8 @@ export function verbDistractors(correct, ctx) {
       if (clause) add(`will ${base}`);
       else { const be = SUBJ_BE[subjWord]; if (be && !ADJ_VERB.has(base) && !/(can|could|will|would|should|must|might|may|to|do|does|did|don't|doesn't|didn't|let|make|help)$/.test(before.trim())) add(`${be} ${base}`); else if (!/(can|could|will|would|should|must|might|may|to|do|does|did|don't|doesn't|didn't|let|make|help)$/.test(before.trim())) add(ing(base)); }
     } else if (c === past(base) && c !== base) {
+      // Present Perfect и Present Simple против Past Simple — выбор времени, а не формы
+      if (finite && pp(base)) { const s3 = /^(he|she|it)$/.test(subjWord) || (/^[a-z]+$/.test(subjWord) && !/^(i|you|we|they)$/.test(subjWord) && !/s$/.test(subjWord)); addT(`${s3 ? "has" : "have"} ${pp(base)}`, s3 ? third(base) : base); }
       add(...badPast(base));
       if (finite && !NO_REG.has(base) && c !== "did") add(`did ${c}`); // did went / did moved — заведомо неграмматично
       if (finite && !ADJ_VERB.has(base) && !NO_REG.has(base)) add(`${SUBJ_BE[subjWord] ? (/^(i|he|she|it)$/.test(subjWord) ? "was" : "were") : /[^s]s$/.test(subjWord) ? "were" : "was"} ${base}`);
@@ -354,11 +382,15 @@ export function verbDistractors(correct, ctx) {
     if (!BOTH_GER_INF.has(gov)) add(ing(m[1]));
     add(`to ${third(m[1])}`, `to ${past(m[1])}`);
   }
-  // «was made», «is built» — грамматичный пассив, не может быть ошибкой
+  // «was made», «is built» — грамматичный пассив, не может быть ошибкой при АКТИВНОМ ответе.
+  // Когда ответ сам пассив, пассив другого времени — честная ловушка: выбор решает контекст
+  // (since → has been kept, а не was kept), и ответ в ключе один (Маргарита, 18.12)
   const PART = (w) => BASE_BY_FORM.has(w) || /ed$/.test(w);
+  const corrPassive = (() => { const mm = c.match(/^(am|is|are|was|were|has been|have been|had been|will be)( not|n't)? ([a-z]+)$/); return !!(mm && PART(mm[3])); })();
+  if (corrPassive && hasTimeMarker) return out;
   return out.filter((x) => {
     const mm = x.toLowerCase().match(/^(am|is|are|was|were|be|been|being|has been|have been|had been|will be)( not|n't)? ([a-z]+)$/);
-    return !(mm && PART(mm[3]) && !/^(made|built)$/.test("") );
+    return !(mm && PART(mm[3]));
   });
 }
 
@@ -703,7 +735,7 @@ function gapSteps(base, qText, gaps, whole, okAlt) {
       let wrongs = frVerbDistractors(ans, hint, qText);
       if (wrongs.length < 2 && /^[A-Za-z' ]+$/.test(ans) && hint && hint.verb) {
         const before = parts.slice(0, gi[k]).filter((p) => !isGap(p)).join(" ").replace(/\([^()]*\)/g, " ");
-        wrongs = wrongs.concat(verbDistractors(ans, { hint, before }));
+        wrongs = wrongs.concat(verbDistractors(ans, { hint, before, sentence: qText }));
       }
       if (wrongs.length < 2) wrongs = wrongs.concat(hintDistractors(ans, hint && hint.raw ? hint : null, { ok: [ans], arrow: false }));
       // «He ... (can) make»: у модального нет -s и нет связки — «cans», «is can»
@@ -1282,7 +1314,7 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
       if (cands.length) return { ...base, type: "choice", options: [ans, ...cands], correct: 0, src: "tag" };
     }
     if (!skipGen && ans.split(" ").length <= 4 && /^[A-Za-z' ]+$/.test(ans)) {
-      wrongs = verbDistractors(ans, { hint: hint || {}, before });
+      wrongs = verbDistractors(ans, { hint: hint || {}, before, sentence: qText });
       if (wrongs.length < 2 && hint && hint.words.length === 1) wrongs = wrongs.concat(adjDistractors(ans, hint.words[0]));
       // не предлагать как ошибку то, что в ключе указано допустимым
       const okSet = new Set([ans, ...key.alts, ...key.main.split(/\s*\/\s*/)].map(norm));
