@@ -1570,9 +1570,24 @@
     state.topicProgress = null;
     go("train", { id: "mistakes" });
   }
+  // Режим «вписывать ответ самому» (включает преподаватель командой /inputmode): задания
+  // с выбором из коротких английских вариантов показываются полем ввода — выбирать из
+  // готового слишком легко. Кириллица (чтения, «верно», «оба») и длинные фразы остаются кнопками.
+  function adaptTypeInput(t) {
+    if (!t || !t.drills || !(state.course && state.course.typeInput)) return t;
+    const lat = (s) => /^[A-Za-z][A-Za-z' .,!?-]*$/.test(String(s || ""));
+    const drills = t.drills.map((d) => {
+      if (d.type !== "choice" || !Array.isArray(d.options) || d.correct == null) return d;
+      const ans = String(d.options[d.correct] || "");
+      if (!lat(ans) || ans.split(/\s+/).length > 6 || !d.options.every(lat)) return d;
+      const a = ans.replace(/[.!?]\s*$/, "");
+      return Object.assign({}, d, { type: "type", answer: a, accept: [a], typedFrom: "choice", options: undefined, correct: undefined });
+    });
+    return Object.assign({}, t, { drills });
+  }
   async function openTopic(id) {
     const c = cached(`topic:${id}`);
-    if (c) { state.topic = c.topic; state.topicProgress = c.progress; state.topicNotes = c.notes || []; go("topic", { id }); }
+    if (c) { state.topic = adaptTypeInput(c.topic); state.topicProgress = c.progress; state.topicNotes = c.notes || []; go("topic", { id }); }
     else go("topic", { id, loading: true });
     const r = await api("topic", { id });
     if (!r || !r.ok) {
@@ -1580,7 +1595,7 @@
       toast("Не удалось открыть тему"); return go("category", { key: categoryOfTopic(id) });
     }
     state.offline = false;
-    state.topic = r.topic; state.topicProgress = r.progress; state.topicNotes = r.notes || [];
+    state.topic = adaptTypeInput(r.topic); state.topicProgress = r.progress; state.topicNotes = r.notes || [];
     cacheTopic(id, { topic: r.topic, progress: r.progress, notes: r.notes || [] });
     if (!r.progress) { const s = await api("courseSet", { id, status: "started" }); if (s && s.ok) { state.course = s; state.topicProgress = { status: "started" }; cacheSet("course", s); } }
     // Перерисовываем, только если ученик всё ещё на этой теме

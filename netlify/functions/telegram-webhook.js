@@ -11678,6 +11678,18 @@ async function handleMessage(message) {
     await tg("sendMessage", { chat_id: chatId, text: await notionReport() });
     return;
   }
+  if (/^\/inputmode(@\w+)?(\s|$)/i.test(text)) {
+    // /inputmode имя — переключить ученику режим «вписывать ответ самому»: задания с выбором
+    // из английских вариантов показываются ему полем ввода (Маргарита, 18.12, для Мусалава)
+    if (!(await isAdmin(chatId))) { await tg("sendMessage", { chat_id: chatId, text: "Эта команда недоступна." }); return; }
+    const arg = text.replace(/^\/inputmode(@\w+)?\s*/i, "").trim();
+    if (!arg) { await tg("sendMessage", { chat_id: chatId, text: "Формат: /inputmode имя (или @username, chat_id) — включает и выключает режим «вписывать ответ самому» для заданий с выбором." }); return; }
+    const targetId = await resolveTarget(arg);
+    if (!targetId) { await tg("sendMessage", { chat_id: chatId, text: `Не нашла «${arg}» — проверь имя, @username или chat_id (см. /students).` }); return; }
+    const upd = await updateIdentity(targetId, (cur) => ({ ...cur, typeInput: !(cur && cur.typeInput != null ? cur.typeInput : isDefaultTypeInput(cur)) }));
+    await tg("sendMessage", { chat_id: chatId, text: upd.typeInput ? `✍️ Включила «${arg}» режим ввода: задания с выбором из английских вариантов он теперь вписывает сам (кириллица, «верно/оба» и длинные фразы остаются кнопками). Выключить — повторить команду.` : `Выключила режим ввода для «${arg}» — снова кнопки.` });
+    return;
+  }
   if (/^\/weblink(@\w+)?(\s|$)/i.test(text)) {
     // /weblink имя — постоянная ссылка на приложение для веб-ученика (без Telegram, например в WhatsApp)
     if (!(await isAdmin(chatId))) { await tg("sendMessage", { chat_id: chatId, text: "Эта команда недоступна." }); return; }
@@ -12522,6 +12534,10 @@ function categoryStatus(topics) {
   if (topics.some((t) => t.status === "available")) return "available";
   return "locked";
 }
+// Кому режим «вписывать ответ самому» включен по умолчанию (просьба Маргариты 18.12 — Мусалав);
+// командой /inputmode можно выключить или включить любому
+const TYPE_INPUT_DEFAULT_RX = /мусалав|musalav/i;
+const isDefaultTypeInput = (id) => TYPE_INPUT_DEFAULT_RX.test([id && id.registeredName, id && id.firstName, id && id.lastName, id && id.username].filter(Boolean).join(" "));
 async function appCoursePayload(chatId) {
   const progress = await readCourseProgress(chatId);
   const biz = await readBizIndex();
@@ -12559,7 +12575,11 @@ async function appCoursePayload(chatId) {
   try { const pv = await courseStore().get(stuKey(chatId, "pron"), { type: "json" }); if (pv && Array.isArray(pv.words) && pv.words.length) pron = { words: pv.words, updatedAt: pv.updatedAt || null }; } catch (e) { pron = null; }
   // в бизнес-версии нет A0 — свой уровень хранится отдельно (bizLevel)
   const lvl = track === "business" ? (progress.bizLevel || (progress.level && progress.level !== "A0" ? progress.level : null)) : progress.level;
-  return { ok: true, track, businessAvailable: !!biz, plan: progress.plan || {}, levels, categories, level: levels.some((l) => l.code === lvl) ? lvl : null, total: all.length, done: all.filter((t) => t.status === "done").length, builtAt: index.builtAt || null, homework, mine: mine ? { total: mine.total, done: mine.done, builtAt: mine.builtAt } : null, pron, mistakes14: (await myMistakesPayload(chatId)).total, last: progress.last || null };
+  // режим «вписывать ответ самому» (включается командой /inputmode) — приложение превращает
+  // подходящие задания с выбором в поле ввода
+  let typeInput = false;
+  try { const ident = await readIdentity(chatId); typeInput = ident && ident.typeInput != null ? !!ident.typeInput : isDefaultTypeInput(ident); } catch (e) { typeInput = false; }
+  return { ok: true, typeInput, track, businessAvailable: !!biz, plan: progress.plan || {}, levels, categories, level: levels.some((l) => l.code === lvl) ? lvl : null, total: all.length, done: all.filter((t) => t.status === "done").length, builtAt: index.builtAt || null, homework, mine: mine ? { total: mine.total, done: mine.done, builtAt: mine.builtAt } : null, pron, mistakes14: (await myMistakesPayload(chatId)).total, last: progress.last || null };
 }
 async function setCourseTopicStatus(chatId, topicId, status) {
   const index = await readCourseIndex();
