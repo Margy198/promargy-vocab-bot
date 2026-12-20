@@ -27,6 +27,7 @@ import { guideMenu, guideFromCallback, helpMenu, helpFromCallback, say, ONBOARD_
 import { STUDENT_NOTION_SEED, webStudent } from "../lib/student-notion-seed.mjs";
 import { buildTopicDrills } from "../lib/drill-builder.mjs";
 import { dropTranslation } from "../lib/course-builder.mjs";
+import { pickDistractors } from "../lib/word-pos.mjs";
 import INTEREST_INDEX from "../../data/interests/index.mjs";
 import { AI_LEVELS, AI_LEVEL_ADMIN, findAiLevel } from "../../data/ai-levels.mjs";
 import INTEREST_TOPICS from "../../data/interests/topics.mjs";
@@ -8277,64 +8278,10 @@ function buildIrregularPicked(prefix, forbiddenText, level, exerciseType) {
 }
 // ============== Конец режима "Неправильные глаголы" ==============
 
-// Подбирает несколько неверных вариантов, у которых и перевод, и слово
-// отличаются от правильного и друг от друга (чтобы не было двух одинаковых кнопок).
-// Грубое определение "это глагол или нет" — точного разбора частей речи у
-// нас нет (слова добавляются свободным текстом), так что ориентируемся на
-// приметы: тире в форме глагола ("Write - wrote - written", "Make - made"),
-// явный английский инфинитив ("to run"), или характерное для русского
-// инфинитива окончание перевода (-ть/-ти/-чь — играть, идти, мочь).
-function looksLikeVerb(word) {
-  const en = (word.en || "").trim();
-  if (/^\S.*\s-\s\S/.test(en)) return true; // "Write - wrote - written", "Make - made"
-  if (/^to\s+\S/i.test(en)) return true; // "to run"
-  const ruFirstWord = (word.ru || "")
-    .trim()
-    .toLowerCase()
-    .split(/[\s,/(]/)[0];
-  return /(ть|ти|чь)$/.test(ruFirstWord);
-}
-
-// Подбирает неверные варианты — по возможности той же "части речи" (если
-// правильный ответ похож на глагол, стараемся давать в качестве
-// дистракторов тоже глаголы, а не вперемешку с существительными и
-// прилагательными — иначе можно угадать правильный ответ просто по виду
-// слова, не зная перевода). Если в словаре не хватает слов той же
-// категории — достаём недостающие дистракторы из остальных слов, чтобы
-// вариантов всегда было ровно нужное количество.
-function pickDistractors(vocab, correctWord, count) {
-  const usedRu = new Set([correctWord.ru.toLowerCase().trim()]);
-  const usedEn = new Set([correctWord.en.toLowerCase().trim()]);
-  const chosen = [];
-
-  const wantVerb = looksLikeVerb(correctWord);
-  const pool = vocab.filter((w) => {
-    const ru = w.ru.toLowerCase().trim();
-    const en = w.en.toLowerCase().trim();
-    return !usedEn.has(en) && !usedRu.has(ru);
-  });
-  const samePos = pool.filter((w) => looksLikeVerb(w) === wantVerb);
-  const otherPos = pool.filter((w) => looksLikeVerb(w) !== wantVerb);
-
-  function pickFrom(list) {
-    let attempts = 0;
-    while (chosen.length < count && list.length && attempts < 300) {
-      attempts++;
-      const w = list[Math.floor(Math.random() * list.length)];
-      const ru = w.ru.toLowerCase().trim();
-      const en = w.en.toLowerCase().trim();
-      if (usedEn.has(en) || usedRu.has(ru)) continue;
-      usedRu.add(ru);
-      usedEn.add(en);
-      chosen.push(w);
-    }
-  }
-
-  pickFrom(samePos);
-  if (chosen.length < count) pickFrom(otherPos); // не хватает своей категории — добираем остальными
-
-  return chosen;
-}
+// Неверные варианты к слову подбирает netlify/lib/word-pos.mjs: все варианты
+// той же части речи, что и правильный ответ (правило Маргариты). Своих слов
+// той же части речи не хватает — добор из остального словаря ученика и из
+// встроенного запаса; проверка: node scripts/check-word-pos.mjs.
 
 // Слова, в которых человек недавно ошибался, чаще попадаются повторно —
 // но не среди последних 50 показанных слов (excludeSet), чтобы одно и то же
@@ -8454,7 +8401,7 @@ function vocabDirectionOf(identity) {
   return identity && identity.vocabDirection === VOCAB_DIRECTION_RU_EN ? VOCAB_DIRECTION_RU_EN : VOCAB_DIRECTION_EN_RU;
 }
 
-function buildQuestion(vocab, wrongMap, prefix, forbiddenEn, seenEnList, recentTailList, direction = VOCAB_DIRECTION_EN_RU, srs = null) {
+function buildQuestion(vocab, wrongMap, prefix, forbiddenEn, seenEnList, recentTailList, direction = VOCAB_DIRECTION_EN_RU, srs = null, fullVocab = null) {
   // История «отработанных» слов могла накопиться в другой папке/источнике
   // (ученик переключил тему) — оставляем только те, что есть в текущем
   // списке, иначе счётчик показывал бы «51/1 слов отработано».
@@ -8480,10 +8427,10 @@ function buildQuestion(vocab, wrongMap, prefix, forbiddenEn, seenEnList, recentT
     correct = alternatives[Math.floor(Math.random() * alternatives.length)];
   }
 
-  const distractors = pickDistractors(vocab, correct, Math.min(OPTIONS_COUNT - 1, vocab.length - 1));
+  const reversed = direction === VOCAB_DIRECTION_RU_EN;
+  const distractors = pickDistractors(vocab, correct, OPTIONS_COUNT - 1, { extra: fullVocab || [], reversed });
   const options = shuffle([correct, ...distractors]);
   const correctPos = options.indexOf(correct);
-  const reversed = direction === VOCAB_DIRECTION_RU_EN;
   const keyboard = options.map((o, i) => [{ text: reversed ? o.en : o.ru, callback_data: `a:${i}` }]);
   const questionText = reversed ? `🎯 Как по-английски: *${mdEscape(correct.ru)}*?` : `🎯 Как переводится: *${mdEscape(correct.en)}*?`;
   const text = prefix ? `${prefix}\n\n${questionText}` : questionText;
@@ -8679,7 +8626,7 @@ async function sendQuestion(chatId, stats, prefix, modeOverride, levelOverride, 
   const seenEnList = prevPending && Array.isArray(prevPending.seenEn) ? prevPending.seenEn : [];
   const recentTailList = prevPending && Array.isArray(prevPending.recentTail) ? prevPending.recentTail : [];
 
-  const picked = buildQuestion(vocab, stats.wrong, prefix, null, seenEnList, recentTailList, vocabDirectionOf(trialIdentity), stats.srs);
+  const picked = buildQuestion(vocab, stats.wrong, prefix, null, seenEnList, recentTailList, vocabDirectionOf(trialIdentity), stats.srs, fullVocab);
   picked.topic = topic;
   picked.shared = shared;
   await deliverQuestion(chatId, picked);
@@ -10801,7 +10748,7 @@ async function handleCallback(callbackQuery) {
     } else if (mode === "idiomtranslate") {
       picked = buildIdiomTranslatePicked(resultText, pending.correctEn);
     } else if (vocab.length) {
-      picked = buildQuestion(vocab, s.wrong, resultText, pending.correctEn, seenEnList, recentTailList, vocabDirectionOf(gateIdentity), s.srs);
+      picked = buildQuestion(vocab, s.wrong, resultText, pending.correctEn, seenEnList, recentTailList, vocabDirectionOf(gateIdentity), s.srs, fullVocab);
       picked.topic = pending.topic || null;
       picked.shared = pending.shared || null;
       picked.blitz = blitzNext;
