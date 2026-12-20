@@ -408,7 +408,7 @@ async function runLessonRemind() {
   await store().setJSON(sentKey, { at: new Date().toISOString(), summary });
   console.log("[lessonRemind]", summary.join(" | "));
 }
-const STU_VERSION = 17; // менять при правке разбора — тогда страницы пересоберутся, даже если не менялись
+const STU_VERSION = 18; // менять при правке разбора — тогда страницы пересоберутся, даже если не менялись
 const STU_MAX_PAGES = 60;
 async function runStudent(body) {
   const chatId = String(body.chatId || "");
@@ -460,7 +460,7 @@ async function runStudent(body) {
         const tree = await blockTree(pg.id);
         const tt = new Map(); const w2 = (bs) => { for (const b of bs) { if (b.type === "child_page") tt.set(nid(b.id), { title: b.child_page.title, emoji: "" }); if (b.children) w2(b.children); } }; w2(tree);
         const norm = normalizeHomework(blocksToMarkdown(tree, tt), title);
-        const topic = buildTopic({ id: pg.id, level: "", n: i + 1, emoji: pt.emoji || "📒", title, kind: "topic", description: "", contains: "" }, norm.md);
+        const topic = buildTopic({ id: pg.id, level: norm.level || "", n: i + 1, emoji: pt.emoji || "📒", title, kind: "topic", description: "", contains: "" }, norm.md);
         topic.source = "notion-student"; topic.createdAt = createdAt;
         if (topic.droppedTranslation) log.push(`«${title.slice(0, 40)}»: упражнений на перевод пропущено: ${topic.droppedTranslation} (в приложение не берем)`);
         if (!topic.exercises.length && !topic.sections.length) {

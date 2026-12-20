@@ -244,7 +244,9 @@ const BE_PRES = ["am", "is", "are"];
 // глаголы, совпадающие с прилагательными: «is open», «is live», «is free» — грамматично, как ошибку не предлагаем
 const ADJ_VERB = new Set(["open", "close", "clean", "clear", "dry", "empty", "free", "slow", "warm", "cool", "calm", "fit", "light", "dark", "fine", "quiet", "last", "mean", "right", "wrong", "better", "cheap", "complete", "correct", "separate", "direct", "double", "equal", "secure", "perfect", "present", "content", "live", "busy", "ready", "tidy", "smooth", "wet", "full", "near", "level", "even", "free", "lower", "narrow", "thin", "slim", "sound", "still", "steady", "true", "idle", "loose", "tight", "dirty", "fat", "brown", "black", "white", "green", "blue", "red", "yellow", "grey", "gray", "open", "own", "back", "round", "total", "average", "alert", "faint", "lean", "sharp", "short", "long", "rough", "humble", "blind", "deaf", "dull", "weary", "worry"]);
 const SUBJ_BE = { i: "am", he: "is", she: "is", it: "is", we: "are", you: "are", they: "are" };
-const BOTH_GER_INF = new Set(["like", "love", "hate", "prefer", "start", "begin", "continue", "intend", "bother", "propose"]);
+const BOTH_GER_INF = new Set(["like", "love", "hate", "prefer", "start", "begin", "continue", "intend", "bother", "propose", "started", "began", "begun", "starts", "begins", "liked", "loved", "hated", "prefers", "preferred", "continued", "continues",
+  // смысл меняется, но обе формы грамматичны: stop to smoke / stop smoking
+  "stop", "stops", "stopped", "remember", "remembers", "remembered", "forget", "forgets", "forgot", "forgotten", "try", "tries", "tried", "regret", "regrets", "regretted", "mean", "means", "meant", "need", "needs", "needed"]);
 // Возвращает список заведомо неверных вариантов (без правильного)
 // ---------- варианты для короткого ответа из подсказки: «(I + OWN)» → my own / I own / own / me own ----------
 // Маргарита (24.11): пропуск с подсказкой в скобках должен стать выбором из вариантов, а не полем ввода.
@@ -263,11 +265,15 @@ export function hintDistractors(ans, hint, ctx) {
   if (hw.length >= 2) { push(hw.join(" ")); push(hw[hw.length - 1]); }
   if (hw.length === 1 && words.length >= 2 && !words.includes(hw[0])) push(hw[0]);
   // 2) формы местоимений: my own → me own / mine own
-  words.forEach((w, i) => { for (const row of PRON) if (row.includes(w)) for (const f of [...new Set(row)]) if (f !== w) push([...words.slice(0, i), f, ...words.slice(i + 1)].join(" ")); });
+  // внутри глагольной группы подмена местоимения дает мусор: «does its take», «Did your book»
+  const verbal = words.some((w) => /^(do|does|did|don't|doesn't|didn't|will|won't|would|wouldn't|have|has|had|haven't|hasn't|hadn't|is|are|am|was|were|isn't|aren't|wasn't|weren't|can|can't|could|couldn't|should|shouldn't|must|mustn't|may|might|been|be|not)$/.test(w));
+  if (!(HARD && verbal)) words.forEach((w, i) => { for (const row of PRON) if (row.includes(w)) for (const f of [...new Set(row)]) if (f !== w) push([...words.slice(0, i), f, ...words.slice(i + 1)].join(" ")); });
   if (hw.length >= 2) push(hw.slice().reverse().join(" "));
   // 3) служебные слова: in/on/at, some/any, a/an/the…
   const badSwap = (w, x) => (w === "a" && x === "an") || (w === "an" && x === "a"); // «an piece» — не ошибка, а мусор
-  words.forEach((w, i) => { for (const g of SWAP_SETS) if (g.includes(w)) for (const x of g) if (x !== w && !badSwap(w, x)) push([...words.slice(0, i), x, ...words.slice(i + 1)].join(" ")); });
+  // частица инфинитива («not to send») — не предлог: «not for send» не ошибка ученика, а мусор
+  const infTo = (w, i) => HARD && w === "to" && i < words.length - 1 && (verbal || (hint && hint.verb && words[i + 1] === hint.verb));
+  words.forEach((w, i) => { if (infTo(w, i)) return; for (const g of SWAP_SETS) if (g.includes(w)) for (const x of g) if (x !== w && !badSwap(w, x)) push([...words.slice(0, i), x, ...words.slice(i + 1)].join(" ")); });
   for (const g of SWAP_SETS) if (g.includes(c)) for (const x of g) if (!badSwap(c, x)) push(x);
   // 4) без одного слова — только когда есть подсказка (иначе получается мусор)
   if (hw.length >= 2 && words.length >= 2) { push(words.slice(1).join(" ")); push(words.slice(0, -1).join(" ")); }
@@ -276,16 +282,132 @@ export function hintDistractors(ans, hint, ctx) {
   return [...new Set(out)].filter((w) => !okSet.has(w) && /^[A-Za-z'’ -]+$/.test(w)).map(capI);
 }
 const MODALS = new Set(["will", "would", "can", "could", "must", "should", "may", "might", "shall", "ought", "need", "dare"]);
+// ---------- «трудный» режим ловушек (Маргарита, 20.12) ----------
+// С уровня B1 несуществующие формы (gos, geting, speaked) и бессмысленные сочетания (is take, would to close,
+// did told) ученик отбрасывает не думая. Там ловушки — только настоящие слова: другое время (при маркере
+// времени), ошибка согласования, потерянный вспомогательный глагол, не та неличная форма. Если честных
+// ловушек меньше двух, пункт становится полем ввода. A0-A2 остаются как были: там studys / runing — предмет тренировки.
+let HARD = false;
+export function setHardTraps(v) { HARD = !!v; }
+export function levelIsHard(topic) {
+  const lv = String((topic && topic.level) || "");
+  let m = lv.match(/^(A0|A1|A2|B1|B2|C1|C2)/i);
+  if (!m && topic) {
+    const head = `${topic.title || ""} ${htmlToText((((topic.sections || [])[0] || {}).html) || "").slice(0, 200)}`;
+    m = head.match(/(?:^|[^A-Za-z])(A0|A1|A2|B1|B2|C1|C2)(?![A-Za-z0-9])/);
+  }
+  return m ? !/^A/i.test(m[1]) : true;
+}
+const SUBJ_SKIP = new Set(["always", "usually", "often", "sometimes", "never", "rarely", "seldom", "just", "already", "also", "still", "even", "really", "finally", "probably", "certainly", "only", "ever", "not", "both", "all", "then", "soon", "now", "yesterday", "today", "tomorrow", "tonight", "later", "once", "twice", "again", "sometime", "afterwards"]);
+const SUBJ_PLURAL = new Set(["people", "children", "men", "women", "police", "parents", "teeth", "feet", "mice", "staff", "media", "data"]);
+const SUBJ_SING = new Set(["everyone", "everybody", "someone", "somebody", "nobody", "anyone", "anybody", "everything", "something", "nothing", "anything", "this", "news"]);
+const NOT_SUBJ = new Set(["the", "a", "an", "to", "very", "so", "too", "and", "but", "or", "of", "for", "with", "at", "in", "on", "that", "who", "which", "whose", "what", "when", "where", "why", "how", "if", "because", "as", "than", "by", "from", "about", "my", "your", "his", "her", "its", "our", "their", "there", "here", "some", "any", "no", "more", "most", "much", "many"]);
+// Подлежащее перед пропуском: известно ли оно и третье ли это лицо единственного числа.
+// Не уверены — known:false, тогда ловушку на согласование не строим (иначе «They tell» окажется вторым верным ответом).
+function subjInfo(beforeRaw) {
+  const ws = String(beforeRaw || "").replace(/[(),;:"“”«»]/g, " ").trim().split(/\s+/).filter(Boolean);
+  let i = ws.length - 1;
+  while (i >= 0 && (SUBJ_SKIP.has(ws[i].toLowerCase()) || /ly$/i.test(ws[i]))) i--;
+  if (i < 0) return { known: false, s3: false };
+  const w = ws[i]; const lw = w.toLowerCase().replace(/[^a-z']/g, "");
+  if (/[.!?]$/.test(w) || !lw || NOT_SUBJ.has(lw) || /['’]/.test(w)) return { known: false, s3: false };
+  if (/^(he|she|it)$/.test(lw)) return { known: true, s3: true };
+  if (/^(i|you|we|they)$/.test(lw)) return { known: true, s3: false };
+  if (SUBJ_SING.has(lw)) return { known: true, s3: true };
+  if (SUBJ_PLURAL.has(lw)) return { known: true, s3: false };
+  if (ws.slice(Math.max(0, i - 3), i).some((x) => /^(and|both)$/i.test(x))) return { known: false, s3: false };
+  if (/^[A-Z]/.test(w) && i > 0) return /s$/.test(lw) ? { known: false, s3: false } : { known: true, s3: true };
+  if (/(ss|us|is)$/.test(lw)) return { known: true, s3: true };
+  if (/s$/.test(lw)) return { known: true, s3: false };
+  if (/(ed|ing)$/.test(lw)) return { known: false, s3: false };
+  return { known: true, s3: true };
+}
+// Несуществующая форма или бессмысленное сочетание настоящих слов
+function junkForm(x, base) {
+  const t = String(x).toLowerCase().replace(/\s+/g, " ").trim();
+  if (!base) return false;
+  const B = base, S = third(B), D = past(B), N = pp(B);
+  const non = new Set([...badThird(B), ...badIng(B)]);
+  if (IRREG[B]) { const r = regPast(B); if (r !== D && r !== N) non.add(r); }
+  else { if (/[^aeiou]y$/.test(B)) non.add(B + "ed"); if ((cvc(B) || DOUBLE_LONG.has(B)) && !/e$/.test(B)) non.add(B + "ed"); }
+  if (t.split(" ").some((w) => non.has(w))) return true;
+  const e = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rx = (p) => new RegExp(p).test(t);
+  if (B !== N && rx(`^(am|is|are|was|were|be|been|being|has been|have been|had been|will be|would be)( not|n't)? ${e(B)}$`)) return true;
+  if (rx("^(will|won't|would|wouldn't)( not)? to ")) return true;
+  if (S !== B && rx(`^(will|won't|would|wouldn't)( not)? ${e(S)}$`)) return true;
+  if (D !== B && rx(`^(will|won't|would|wouldn't)( not)? ${e(D)}$`)) return true;
+  if (rx("^would had ")) return true;
+  if ((S !== B && t === `to ${S}`) || (D !== B && t === `to ${D}`)) return true;
+  if (D !== B && t === `did ${D}`) return true;
+  if (rx(`^(doesn't|don't|didn't|does not|do not|did not) (${[S !== B ? e(S) : null, D !== B ? e(D) : null].filter(Boolean).join("|") || "\u0000"})$`)) return true;
+  if (B !== N && rx(`^(has|have|had)( not|n't)? ${e(B)}$`)) return true;
+  return false;
+}
+const BARE_GOV = /(?:^|\s)(can|could|will|would|should|must|might|may|shall|'ll|let|lets|do|does|did|don't|doesn't|didn't|won't|wouldn't|can't|couldn't|shouldn't|mustn't|better|rather)\s*$/;
+const CAUS_GOV = /(?:^|\s)(make|makes|made|making|let|lets|letting|help|helps|helped|helping|have|had|see|saw|hear|heard|watch|watched)\s+(?:me|us|him|her|them|you|it|[a-z]+(?:\s+[a-z]+)?)\s*$/;
+// Ловушки из настоящих слов для трудного режима
+function realTraps(c, base, before) {
+  const out = []; if (!base) return out;
+  const B = base, S = third(B), D = past(B), N = pp(B), G = ing(B);
+  const add = (...xs) => { for (const x of xs) if (x && x !== c && !out.includes(x)) out.push(x); };
+  const bl = String(before || "").toLowerCase().replace(/\s+/g, " ").trimEnd();
+  const gov = (bl.match(/([a-z']+)$/) || [])[1] || "";
+  const afterBe = /^(am|is|are|was|were|be|been|being|'m|'s|'re)$/.test(gov);
+  const subj = subjInfo(before);
+  let m;
+  if ((m = c.match(/^(am|is|are|was|were)( not|n't)? ([a-z]+ing)$/))) add(m[2] ? `not ${m[3]}` : m[3]);
+  else if ((m = c.match(/^(has|have)( not|n't)? (been [a-z]+ing)$/))) add(m[2] ? `not ${m[3]}` : m[3]);
+  else if ((m = c.match(/^(has|have|had)( not|n't)? ([a-z]+)$/)) && m[3] === N) {
+    if (IRREG[B] && D !== N && B !== "be") add(`${m[1]}${m[2] || ""} ${D}`);
+    if (!m[2]) add(N !== D ? N : G);
+  } else if ((m = c.match(/^to ([a-z]+)$/)) && m[1] === B) {
+    if (!BOTH_GER_INF.has(gov)) add(G);
+    add(`to ${G}`);
+    if (!/^(help|helps|helped|helping|dare|need)$/.test(gov) && !CAUS_GOV.test(bl)) add(B);
+  } else if (/^[a-z]+$/.test(c) && B !== "be") {
+    const afterHave = /(?:^|\s)(have|has|had|having|'ve|'d|haven't|hasn't|hadn't)(\s+(not|never|already|just|ever|always|only|also))*\s*$/.test(bl);
+    if (c === N && c !== B && (afterHave || afterBe)) {
+      // «had not spoke», «having translate» — третья форма после have / be: вторая форма и голый инфинитив
+      if (D !== N) add(D); add(B); if (afterHave) add(G);
+    } else if (c === G) {
+      if (afterBe) add(B, S);
+      else {
+        // после see / hear / watch + дополнение и «cross», и «crossing» верны — голую форму не предлагаем
+        const percep = /(?:^|\s)(see|sees|saw|seen|hear|hears|heard|watch|watches|watched|notice|noticed|feel|felt|find|found|catch|caught|keep|kept|leave|left)\s+\S+(\s+\S+)?\s*$/.test(bl);
+        if (!percep) add(B); if (!BOTH_GER_INF.has(gov) && !/^(to)$/.test(gov)) add(`to ${B}`); if (D !== B && !percep) add(D);
+      }
+    } else if (c === B && (BARE_GOV.test(bl) || CAUS_GOV.test(bl))) {
+      const percep = /(?:^|\s)(see|sees|saw|seen|hear|hears|heard|watch|watches|watched|notice|noticed|feel|felt)\s+\S+(\s+\S+)?\s*$/.test(bl);
+      if (!/(help|helps|helped|helping)\s+\S+(\s+\S+)?\s*$/.test(bl) && !/(help|helps|helped|helping)$/.test(gov)) add(`to ${B}`);
+      if (!percep) add(G); if (S !== B) add(S);
+    } else if (c === S && S !== B) {
+      add(G); if (N !== D && N !== B) add(N);
+    } else if (c === B && subj.known && !subj.s3) {
+      add(G); if (N !== D && N !== B) add(N);
+    } else if (c === D && D !== B) {
+      // «The conductor tell us» — ошибка согласования; при сложном подлежащем («The news about the strikes…»)
+      // не рискуем: настоящее время могло бы оказаться вторым верным ответом
+      const clause = bl.split(/[,;]|\b(?:and|but|because|that|when|if|while|although|so)\b/).pop().trim();
+      const simple = clause.split(" ").filter(Boolean).length <= 4 && !/\b(of|in|on|at|about|with|for|from|by|to|near|behind|under|over|between|among|who|which)\b/.test(clause);
+      if (subj.known && simple) add(subj.s3 ? B : S);
+      add(G);
+    }
+  }
+  return out;
+}
 export function verbDistractors(correct, ctx) {
   const c = correct.toLowerCase().replace(/\s+/g, " ").trim();
   const hint = ctx.hint || {};
   if (hint.verb && MODALS.has(hint.verb)) return [];
+  // «(Russian)», «(English)» — подсказка с заглавной: это не глагол, форм от нее не строим
+  if (hint.raw && /^[A-Z][a-z]/.test(String(hint.raw).trim()) && !/^I\b/.test(String(hint.raw).trim())) return [];
   const before = (ctx.before || "").toLowerCase();
   const subjWord = (before.match(/([a-z']+)\s*$/) || [])[1] || "";
   const lastWord = (c.match(/([a-z]+)$/) || [])[1];
   const base = guessBase(null, hint.verb) || (lastWord ? guessBase(lastWord) : null) || null;
   const out = [];
-  const add = (...xs) => { for (const x of xs) if (x && x.toLowerCase() !== c && !out.includes(x)) out.push(x); };
+  const add = (...xs) => { for (const x of xs) if (x && x.toLowerCase() !== c && !out.includes(x) && !(HARD && junkForm(x, base))) out.push(x); };
   // Ловушка из другого времени честна, только если в пункте есть маркер времени, который
   // делает ответ единственным (since, yesterday, every day, right now...). Иначе такая
   // грамматичная форма может оказаться вторым верным ответом — тогда ее не предлагаем.
@@ -381,6 +503,13 @@ export function verbDistractors(correct, ctx) {
     const gov = (before.match(/([a-z]+)\s*$/) || [])[1] || "";
     if (!BOTH_GER_INF.has(gov)) add(ing(m[1]));
     add(`to ${third(m[1])}`, `to ${past(m[1])}`);
+  }
+  if (HARD) for (const x of realTraps(c, base, ctx.before || "")) add(x);
+  // «The whole team has become / have become»: с собирательным подлежащим оба согласования допустимы (британский вариант)
+  if (HARD && /\b(team|staff|family|government|company|committee|audience|crew|management|board|council|jury)\s*$/.test(before.trim().replace(/\s+(always|usually|often|never|already|just|still|also|really|finally)$/, ""))) {
+    const agr = (x) => ` ${x.toLowerCase()} `.replace(/ has /g, " have ").replace(/ hasn't /g, " haven't ").replace(/ is /g, " are ").replace(/ isn't /g, " aren't ").replace(/ was /g, " were ").replace(/ wasn't /g, " weren't ").replace(/ does /g, " do ").replace(/ doesn't /g, " don't ").trim();
+    const b3 = base ? third(base) : "";
+    for (let i = out.length - 1; i >= 0; i--) if (agr(out[i]) === agr(c) || (base && ((out[i].toLowerCase() === base && c === b3) || (out[i].toLowerCase() === b3 && c === base)))) out.splice(i, 1);
   }
   // «was made», «is built» — грамматичный пассив, не может быть ошибкой при АКТИВНОМ ответе.
   // Когда ответ сам пассив, пассив другого времени — честная ловушка: выбор решает контекст
@@ -501,6 +630,8 @@ function articleSetOf(ctx) {
 export function articleChoice(qText, key, blanks, ctx) {
   const segs = qText.split(/…|\.{3}|_{2,}/);
   if (segs.length !== blanks + 1) return null;
+  // «... (be) in Turkish» — после пропуска подсказка-слово: это форма слова, не артикль (ответ врал: «без артикля» вместо to be)
+  if (segs.slice(1).some((x) => /^\s*\(\s*[A-Za-z]/.test(x))) return null;
   const keyText = (key.full || key.text || "").replace(/\s*\([^()]*\)/g, " ").replace(/[“”"]/g, "").replace(/\s+/g, " ").trim();
   const esc = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const word = (s, last) => { const ws = (s.match(/[A-Za-z'’]+/g) || []); return last ? ws[ws.length - 1] || "" : ws[0] || ""; };
@@ -508,10 +639,16 @@ export function articleChoice(qText, key, blanks, ctx) {
   for (let g = 0; g < blanks; g++) {
     const prev = word(segs[g], true); const next = word(segs[g + 1], false);
     if (!next) return null;
-    let m = null;
-    for (const rx of [prev ? new RegExp(`\\b${esc(prev)}\\s+(?:(a|an|the)\\s+|[—–-]\\s*)?${esc(next)}\\b`, "i") : null, new RegExp(`(?:^|[\\s—–-])(?:(a|an|the)\\s+|[—–-]\\s*)?${esc(next)}\\b`, "i")]) {
-      if (!rx) continue; const sub = keyText.slice(pos); const mm = sub.match(rx); if (mm) { m = mm; pos += mm.index + mm[0].length; break; }
+    let m = null; let strong = false;
+    // между предыдущим словом и артиклем может стоять точка: «a new car. The car…»
+    const rxs = [prev ? new RegExp(`\\b${esc(prev)}[\\s.,;:!?]+(?:(a|an|the)\\s+|([—–-])\\s*)?${esc(next)}\\b`, "i") : null, new RegExp(`(?:^|[\\s—–-])(?:(a|an|the)\\s+|([—–-])\\s*)?${esc(next)}\\b`, "i")];
+    for (let r = 0; r < rxs.length; r++) {
+      const rx = rxs[r]; if (!rx) continue; const sub = keyText.slice(pos); const mm = sub.match(rx);
+      if (mm) { m = mm; strong = r === 0 || !!mm[1] || !!mm[2] || (pos === 0 && mm.index === 0 && !segs[0].trim()); pos += mm.index + mm[0].length; break; }
     }
+    // артикля не нашли и опереться не на что (нет соседнего слова в ключе, нет прочерка) — не гадаем:
+    // иначе «… car is very fast» при ключе «The car…» превращалось в «без артикля»
+    if (m && !m[1] && !strong && !/без артикля|нулев|не нужен|no article|zero/i.test(key.text || "") && !/^[—–-]/.test(String(key.main || "").trim())) return null;
     if (!m) { if (blanks === 1 && /^(a|an|the)$/i.test((key.main || "").trim())) { fills.push(key.main.trim()); nexts.push(next); break; } return null; }
     fills.push(m[1] ? (g === 0 && !segs[0].trim() ? m[1] : m[1].toLowerCase()) : "—"); nexts.push(next);
   }
@@ -726,7 +863,7 @@ function gapSteps(base, qText, gaps, whole, okAlt) {
   for (let k = 0; k < gaps.length; k++) {
     const ans = gaps[k];
     const h = hintAfter(gi[k]);
-    let options = null, correct = 0;
+    let options = null, correct = 0, typedStep = false;
     const grp = h.includes("/") ? h.split(/\s*\/\s*/).map((x) => x.trim()).filter(Boolean) : [];
     const ci = grp.findIndex((o) => norm(o) === norm(ans));
     if (grp.length >= 2 && grp.length <= 5 && ci >= 0) { options = grp; correct = ci; }
@@ -737,7 +874,8 @@ function gapSteps(base, qText, gaps, whole, okAlt) {
         const before = parts.slice(0, gi[k]).filter((p) => !isGap(p)).join(" ").replace(/\([^()]*\)/g, " ");
         wrongs = wrongs.concat(verbDistractors(ans, { hint, before, sentence: qText }));
       }
-      if (wrongs.length < 2) wrongs = wrongs.concat(hintDistractors(ans, hint && hint.raw ? hint : null, { ok: [ans], arrow: false }));
+      const hardVerb = HARD && hint && hint.verb && /^[a-z]+$/.test(hint.verb) && /^[A-Za-z' ]+$/.test(ans);
+      if (wrongs.length < 2 && !hardVerb) wrongs = wrongs.concat(hintDistractors(ans, hint && hint.raw ? hint : null, { ok: [ans], arrow: false }));
       // «He ... (can) make»: у модального нет -s и нет связки — «cans», «is can»
       if (/^[A-Z]/.test(ans)) wrongs = wrongs.map((w) => w.charAt(0).toUpperCase() + w.slice(1));
       // must go → have to go тоже верно: замену модального на близкий по смыслу неверной не считаем
@@ -750,16 +888,17 @@ function gapSteps(base, qText, gaps, whole, okAlt) {
         const prevText = parts.slice(0, gi[k]).filter((p) => !isGap(p)).join(" ").replace(/\([^()]*\)/g, " ").trim().toLowerCase();
         const auxBefore = /(\b(am|is|are|was|were|be|been|have|has|had|will|would|can|could|must|should|may|might|do|does|did|to)|'(ve|s|re|m|d|ll))$/.test(prevText) || /n't$/.test(prevText);
         if (!auxBefore && /\s/.test(ans)) { const risky = (w) => [past(v), third(v), v].includes(w.toLowerCase()); wrongs = wrongs.filter((w) => !risky(w));
-          if (!wrongs.length) wrongs = [`been ${ing(v)}`, ing(v), pp(v) !== past(v) ? pp(v) : null].filter((w) => w && norm(w) !== norm(ans) && !risky(w) && !gaps.some((g) => norm(g) === norm(w))).slice(0, 2); }
+          if (!wrongs.length && !HARD) wrongs = [`been ${ing(v)}`, ing(v), pp(v) !== past(v) ? pp(v) : null].filter((w) => w && norm(w) !== norm(ans) && !risky(w) && !gaps.some((g) => norm(g) === norm(w))).slice(0, 2); }
       }
       // «I've … (paint) the door (готово)»: других неверных форм нет — формы того же глагола (контраст результат / процесс)
-      if (!wrongs.length && hint && hint.verb && /^[a-z]+$/.test(hint.verb) && /^[A-Za-z' ]+$/.test(ans)) {
+      if (!HARD && !wrongs.length && hint && hint.verb && /^[a-z]+$/.test(hint.verb) && /^[A-Za-z' ]+$/.test(ans)) {
         const v = hint.verb.toLowerCase();
         wrongs = [pp(v), `been ${ing(v)}`, ing(v), past(v), v].filter((w, i, arr) => arr.indexOf(w) === i && norm(w) !== norm(ans) && !(okAlt || []).includes(norm(w)) && !gaps.some((g) => norm(g) === norm(w))).slice(0, 3);
       }
-      if (!wrongs.length && /^(can|must|should|may|might|could|will|would)$/i.test(ans) && hint && hint.verb && hint.verb.toLowerCase() === ans.toLowerCase()) wrongs.push(ans + "s", "is " + ans);
-      if (!wrongs.length) return null;
-      options = [ans, ...wrongs];
+      // трудный режим: у глагольного пропуска меньше двух честных ловушек — этот шаг ученик вписывает сам
+      typedStep = !!(hardVerb && wrongs.length < 2 && ans.split(" ").length <= 4);
+      if (!HARD && !wrongs.length && /^(can|must|should|may|might|could|will|would)$/i.test(ans) && hint && hint.verb && hint.verb.toLowerCase() === ans.toLowerCase()) wrongs.push(ans + "s", "is " + ans);
+      if (!typedStep) { if (!wrongs.length) return null; options = [ans, ...wrongs]; }
     }
     // предложение: прошлые пропуски заполнены (их подсказка убрана), текущий открыт, следующие — «…»
     let q = "";
@@ -778,7 +917,8 @@ function gapSteps(base, qText, gaps, whole, okAlt) {
       } else if (j === k) q += `<span class="gap">…</span>`;
       else q += "…";
     }
-    out.push({ ...base, id: `${base.id}:g${k}`, type: "choice", options, correct, src: "step", q: q.replace(/\s+/g, " ").trim(), full: whole, step: `${k + 1}/${gaps.length}` });
+    if (typedStep) out.push({ ...base, id: `${base.id}:g${k}`, type: "type", answer: ans, accept: [ans], src: "typed", q: q.replace(/\s+/g, " ").trim(), full: whole, step: `${k + 1}/${gaps.length}` });
+    else out.push({ ...base, id: `${base.id}:g${k}`, type: "choice", options, correct, src: "step", q: q.replace(/\s+/g, " ").trim(), full: whole, step: `${k + 1}/${gaps.length}` });
   }
   return out;
 }
@@ -926,6 +1066,17 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
         const nm = String(key.text || "").match(/\(([^()]*)\)\s*$/);
         return { ...base, type: "pick", options: words, correct, src: "pick", q: pm[1] ? `Выбери: <b>${escHtml(pm[1].trim())}</b>` : "Выбери все подходящие слова", note: base.note || (nm ? nm[1].trim() : "") };
       }
+    }
+  }
+  // «Утверждение. — Верно / неверно»: вопрос — утверждение целиком, кнопки «Верно / Неверно».
+  // Раньше длинное утверждение с тире внутри («В me — меня и feu — огонь …») резалось по первому тире,
+  // и половина утверждения уезжала в текст кнопки.
+  {
+    const tm = qText.match(/^(.+?)\s*[—–-]\s*верно\s*\/\s*неверно\s*[.!?]?\s*$/i);
+    const kt = String(key.text || key.main || "").trim();
+    if (tm && !blanks && /^(верно|неверно)(?![а-яёa-z])/i.test(kt)) {
+      const rest = kt.replace(/^(верно|неверно)\s*[—–:,.-]?\s*/i, "").trim();
+      return { ...base, type: "choice", options: ["Верно", "Неверно"], correct: /^верно/i.test(kt) ? 0 : 1, src: "tf", q: escHtml(tm[1].trim()), note: base.note || rest };
     }
   }
   // «robe — роб / робэ», «harpe — харп / арп»: варианты прямо в пункте, ключ — один из них → кнопки.
@@ -1102,7 +1253,9 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
   const wantBoth = /оба|both/i.test(task) || /[«"']оба[»"']/i.test(taskHints);
   for (const g of groups) {
     const head = String(key.main || "").split(/\s[—–-]\s/)[0].trim();
-    let idx = g.findIndex((x) => norm(x) === norm(key.main) || norm(x) === norm(key.bolds[0] || "") || norm(x) === norm(head));
+    // «told (told us, said to us)»: пояснение в скобках по-английски — сам ответ до скобки
+    const noPar = head.replace(/\s*\([^()]*\)\s*$/, "").trim();
+    let idx = g.findIndex((x) => norm(x) === norm(key.main) || norm(x) === norm(key.bolds[0] || "") || norm(x) === norm(head) || (noPar && norm(x) === norm(noPar)));
     if (wantBoth && g.length <= 4 && (idx >= 0 || /^\s*(оба|both)(?![а-яёa-z])/i.test(String(key.text || "")))) {
       const both = /^\s*(оба|both)(?![а-яёa-z])/i.test(String(key.text || ""));
       return { ...base, type: "choice", options: [...g, "оба"], correct: both ? g.length : idx, src: "alt", q: cleanHtml(qHtml) };
@@ -1269,8 +1422,15 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
   const bothOne = key.both && blanks === 1 && !wantBoth && /^[A-Za-z]+(?=\s|$|\()/.test(String(key.main || "")) && !/\//.test(String(key.main || ""));
   if (bothOne) key.alts = [...(key.alts || []), ...(String(key.text).match(/[A-Za-z][A-Za-z']*/g) || [])];
   if (blanks === 1 && (!key.both || bothOne)) {
-    const ans = bothOne ? String(key.main).match(/^[A-Za-z]+/)[0] : key.main.split(/\s*\/\s*/)[0].replace(/[.!?]$/, "").trim();
+    let ans = bothOne ? String(key.main).match(/^[A-Za-z]+/)[0] : key.main.split(/\s*\/\s*/)[0].replace(/[.!?]$/, "").trim();
     const hint = parseHint(qText);
+    {
+      const hd = String(key.main).split(/\s+[—–-]\s+/)[0].replace(/[.!?]$/, "").trim();
+      if (!bothOne && hd && hd !== String(key.main).trim() && hint && hint.verb && /^[a-z]+$/.test(hint.verb) && /^[A-Za-z' ]{1,30}$/.test(hd)) {
+        const v = hint.verb; const forms = [v, third(v), past(v), pp(v), ing(v)];
+        if (hd.toLowerCase().split(/\s+/).some((w) => forms.includes(w))) { ans = hd.split(/\s*\/\s*/)[0].trim(); key.main = hd; key.both = false; }
+      }
+    }
     const before = qText.split(/…|\.{3}|_{2,}/)[0] || "";
     let wrongs = []; let skipGen = false;
     // наречие от прилагательного в скобках: (slow) → slowly, (good) → well, (fast) → fast
@@ -1285,7 +1445,7 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
       const uniq = [...new Set(opts.map((x) => x.toLowerCase()))].map(cap);
       if (uniq.length >= 2) return { ...base, type: "choice", options: uniq, correct: 0, src: "gen", hint: hint.raw };
       skipGen = true; // early → early: честных неверных форм нет
-    } else if (hw && meta.adverbs && /^[a-z]+$/.test(hw) && ans.toLowerCase() === hw && !ADV_EXC[hw]) {
+    } else if (hw && meta.adverbs && /^[a-z]+$/.test(hw) && ans.toLowerCase() === hw && !ADV_EXC[hw] && /\b(am|is|are|was|were|be|been|being|seem|seems|seemed|look|looks|looked|feel|feels|felt|sound|sounds|sounded|stay|stays|stayed|remain|remains|remained|become|becomes|became|get|gets|got|taste|tastes|smell|smells)(\s+(very|so|quite|really|too|rather|pretty|a bit))?\s*$/i.test(before.trim())) {
       // прилагательное остается после связки: (calm) → calm, неверный вариант — наречие calmly
       return { ...base, type: "choice", options: [ans, lyOf(hw)], correct: 0, src: "gen", hint: hint.raw };
     }
@@ -1326,6 +1486,14 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
         if (swap[c] && !okSet.has(norm(swap[c]))) wrongs.unshift(swap[c]);
       }
     }
+    // трудный режим: у глагольного пропуска меньше двух честных ловушек — ученик вписывает форму сам
+    // (src «typed»: соседние ответы упражнения как варианты сюда не подмешиваются)
+    const hintLat = !!(hint && hint.words && hint.words.length && hint.words.every((w) => /^[a-z']+$/i.test(w)));
+    const hintModal = !!(hint && hint.words && hint.words.length === 1 && (MODALS.has(hint.words[0]) || hint.words[0] === "can"));
+    if (HARD && !skipGen && wrongs.length < 2 && hintLat && !hintModal && /(…|\.{3}|_{2,})\s*\(\s*[A-Za-z]/.test(qText) && !/→|->/.test(qText) && ans.split(" ").length <= 4 && /^[A-Za-z' ]+$/.test(ans) && !key.both) {
+      const acc = [...new Set([ans, ...key.main.split(/\s*\/\s*/).map((x) => x.replace(/[.!?]$/, "").trim()).filter((x) => /^[A-Za-z' ]+$/.test(x) && x.split(" ").length <= 4), ...(key.alts || [])])];
+      return { ...base, type: "type", answer: ans, accept: acc, src: "typed", hint: hint.raw };
+    }
     // мало вариантов → добираем из подсказки и форм слов (my own / I own / own / me own)
     let cap = 2;
     if (!skipGen && wrongs.length < 2 && ans.split(" ").length <= 4 && /^[A-Za-z' ]+$/.test(ans)) {
@@ -1335,7 +1503,7 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
     }
     // регистр как у правильного ответа (в начале предложения — с заглавной)
     if (/^[A-Z]/.test(ans)) wrongs = wrongs.map((w) => w.charAt(0).toUpperCase() + w.slice(1));
-    wrongs = [...new Set(wrongs)].filter((w) => norm(w) !== norm(ans)).slice(0, cap);
+    wrongs = [...new Set(wrongs)].filter((w) => norm(w) !== norm(ans)).slice(0, HARD ? 3 : cap);
     if (wrongs.length >= 1) {
       const opts = [ans, ...wrongs];
       return { ...base, type: "choice", options: opts, correct: 0, src: "gen", hint: hint ? hint.raw : "" };
@@ -1372,6 +1540,7 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
         const tiles = gapText.split(" ").filter(Boolean);
         const okAlt = new Set([...(key.alts || []), ...String(key.main || "").split(/\s*\/\s*/)].map(norm));
         const traps = gapTraps(tiles).filter((w) => !tiles.map((x) => x.toLowerCase()).includes(w.toLowerCase()) && !okAlt.has(norm(w)) && !key.both);
+        if (HARD && blanks === 1 && !traps.length && tiles.length >= 2 && tiles.length <= 3) { const ty = typeDrill(base, key, blanks); if (ty && ty.type === "type") return { ...ty, src: "typed", full }; }
         if (tiles.length >= 2 || traps.length >= 1) return { ...base, type: "build", mode: "fill", answer: gapText, accept: [gapText], full, tiles, end: "", traps: traps.slice(0, 3) };
         const ty = typeDrill(base, key, blanks); if (ty) return { ...ty, full };
         return { ...base, type: "recall", full };
@@ -1473,6 +1642,7 @@ export function splitNumberedBlanks(html, answers) {
 
 // Все задания темы
 export function buildTopicDrills(topic) {
+  setHardTraps(levelIsHard(topic));
   const drills = []; const leads = {};
   const stats = { items: 0, choice: 0, build: 0, type: 0, recall: 0, pick: 0, whole: 0, mismatch: 0 };
   for (const ex of topic.exercises || []) {
@@ -1564,6 +1734,30 @@ export function buildTopicDrills(topic) {
     }
   }
   for (const d of drills) stripOptionsFromQ(d);
+  // Пара «А / Б» — это 50% угадывания. Третьим вариантом идет «оба»: чтобы его отбросить, надо знать,
+  // что второй вариант неверен (Маргарита, 20.12). Делается после stripOptionsFromQ — иначе «А / Б» останется в вопросе.
+  // Только пары из текста пункта и только латиница: к чтениям русскими буквами, артиклям и «верно / неверно» «оба» не подходит.
+  {
+    const PAIR_SRC = new Set(["alt", "midalt", "tail", "arrow", "inline", "ab"]);
+    const lat = (x) => /^[A-Za-zÀ-ÿœŒ][A-Za-zÀ-ÿœŒ'’ .,!?-]*$/.test(x);
+    const special = (x) => /^(a|an|the|без артикля|ничего не нужно|верно|неверно|да|нет|yes|no|true|false|оба|both)$/i.test(x) || /ошибк/i.test(x);
+    for (const d of drills) {
+      if (d.type !== "choice" || d.mode === "fix" || !PAIR_SRC.has(d.src) || !Array.isArray(d.options) || d.options.length !== 2) continue;
+      const o = d.options.map((x) => htmlToText(x).trim());
+      // пара чтений русскими буквами: третий вариант — еще одно неверное чтение того же слова
+      if (o.every((x) => /^[а-яё~' -]+$/i.test(x))) {
+        const qt = htmlToText(d.q); const ctxT = `${htmlToText(d.task || "")} ${qt}`;
+        const wm = qt.replace(/^\s*(чтение|читается|как читается|произношение)\s*/i, "").match(/^([A-Za-zÀ-ÿœŒ'’][A-Za-zÀ-ÿœŒ'’ -]{0,40}?)\s*(?:→|->|—|–|-|:|\?|$)/);
+        if (wm && /чтени|читае|произн|звуч/i.test(ctxT)) {
+          const ex3 = readingWrongs(wm[1].trim(), o[d.correct]).filter((x) => !o.some((y) => y.toLowerCase() === x.toLowerCase()))[0];
+          if (ex3) { d.options = [...d.options, ex3]; d.third = "read"; }
+        }
+        continue;
+      }
+      if (!o.every(lat) || o.some(special)) continue;
+      d.options = [...d.options, "оба"]; d.third = "both";
+    }
+  }
   // «Знала / Не знала» убраны вообще (Маргарита, 09.12): пункт, который не стал интерактивным,
   // в тренировку ученика не попадает. stats.dropped — для чекера и алерта преподавателю.
   stats.dropped = 0;

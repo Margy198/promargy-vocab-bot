@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { normalizeHomework } from "../netlify/lib/homework-normalizer.mjs";
 import { buildTopic } from "../netlify/lib/course-builder.mjs";
 import { buildTopicDrills, htmlToText } from "../netlify/lib/drill-builder.mjs";
+import { answerNotFromKey, rawItems } from "./answer-check.mjs";
 
 let bad = 0;
 const strip = (h) => htmlToText(String(h || ""));
@@ -20,7 +21,7 @@ for (const f of process.argv.slice(2)) {
   const warn = [];
 
   const nh = normalizeHomework(body, title);
-  const topic = buildTopic({ id: f, level: "", n: 1, emoji: "📒", title, kind: "topic", description: "", contains: "" }, nh.md);
+  const topic = buildTopic({ id: f, level: nh.level || "", n: 1, emoji: "📒", title, kind: "topic", description: "", contains: "" }, nh.md);
   topic.source = "notion-student";
   const { drills, stats } = buildTopicDrills(topic);
 
@@ -90,6 +91,27 @@ for (const f of process.argv.slice(2)) {
     }
     if (noTr) warn.push(`пунктов без перевода на русский: ${noTr} (первый: «${first}») — перевод должен быть у каждого`);
     if (noRd) warn.push(`французских ответов без чтения русскими буквами: ${noRd} — чтение должно быть в ключе [в скобках]`);
+  }
+
+  // 9. «Ответ никогда не врет»: правильный ответ должен состоять из слов ключа или самого пункта
+  {
+    const rawBy = new Map((topic.exercises || []).map((ex) => [ex.n, rawItems(ex)]));
+    for (const d of drills) {
+      const raws = rawBy.get(d.ex) || [];
+      const why = answerNotFromKey(d, raws.length > d.i ? raws[d.i] : "");
+      if (why) problems.push(`пункт ${d.i + 1} (упр. ${d.ex}): ответ не из ключа — ${why}`);
+    }
+  }
+
+  // 10. Качество страницы (правила 20.12): это не поломки, а то, что делает задания слишком легкими
+  {
+    const ch = drills.filter((d) => d.type === "choice" && d.mode !== "fix");
+    const two = ch.filter((d) => (d.options || []).length === 2 && d.src !== "tf");
+    if (two.length) warn.push(`заданий с выбором всего из двух вариантов: ${two.length} (первое: «${strip(two[0].q).slice(0, 45)}») — пиши в пункте три варианта`);
+    const typed = drills.filter((d) => d.type === "type" || d.mode === "fix" || (d.type === "build" && (d.tiles || []).length >= 4)).length;
+    const hard = !/^A/i.test(nh.level || "B");
+    if (hard && drills.length >= 10 && typed * 3 < drills.length) warn.push(`заданий, где ответ надо вписать или собрать самому: ${typed} из ${drills.length} (${Math.round((100 * typed) / drills.length)}%) — ориентир не меньше трети: добавь перевод или «раскрой скобки» без вариантов`);
+    if (title.length > 40) warn.push(`название страницы ${title.length} символов — ученик видит его в списке и в шапке; ориентир до 40, уровень и дату держи в первой строке страницы`);
   }
 
   const types = {};

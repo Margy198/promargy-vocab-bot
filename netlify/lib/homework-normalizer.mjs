@@ -295,7 +295,21 @@ export function normalizeHomework(body, pageTitle = "") {
   }
 
   const out = [];
-  const theory = pre.map((l) => { const st = l.trim(); return /^#{1,3}\s+/.test(st) ? `### ${strip(st.replace(/^#{1,3}\s+/, ""))}` : l; });
+  // Служебные строки в начале страницы («Уровень: B2+», «Нагрузка пониженная…», «Источник: …», «Для преподавателя: …»)
+  // пишутся для преподавателя. Ученику они показывались отдельным шагом «Теория» — убираем (Маргарита, 20.12).
+  // Уровень при этом запоминаем: от него зависит сложность ловушек.
+  const SERVICE_RX = /^\s*[*_>\s-]*(уровень|level|нагрузка|источник|вся лексика|лексика\s*[-—:]|для преподавателя|заметка для преподавателя|преподавателю|служебн)/i;
+  const LEVEL_ONLY_RX = /^\s*[*_]*(A0|A1|A2|B1|B2|C1|C2)\+?(\s*\/\s*(A0|A1|A2|B1|B2|C1|C2)\+?)?[*_]*\s*\.?\s*$/;
+  let level = "";
+  {
+    const src = [pageTitle, ...pre.filter((l) => SERVICE_RX.test(strip(l)) || LEVEL_ONLY_RX.test(strip(l)))].join(" ");
+    const m = src.match(/(?:^|[^A-Za-z])(A0|A1|A2|B1|B2|C1|C2)(?![A-Za-z0-9])/);
+    if (m) level = m[1];
+    else if (/уровень\s*:?\s*(начальн|нулев|с нуля|beginner|elementary)/i.test(src)) level = "A1";
+    else if (/уровень\s*:?\s*(средн|intermediate)/i.test(src)) level = "B1";
+    else if (/уровень\s*:?\s*(продвинут|advanced)/i.test(src)) level = "C1";
+  }
+  const theory = pre.filter((l) => !SERVICE_RX.test(strip(l)) && !LEVEL_ONLY_RX.test(strip(l))).map((l) => { const st = l.trim(); return /^#{1,3}\s+/.test(st) ? `### ${strip(st.replace(/^#{1,3}\s+/, ""))}` : l; });
   if (strip(theory.join(" ")).replace(/[#\s]/g, "")) out.push("## 📖 Теория", "", ...theory, "");
   if (exs.length) {
     out.push("## ✍️ Упражнения", "");
@@ -306,5 +320,5 @@ export function normalizeHomework(body, pageTitle = "") {
       else log.push(`упражнение ${e.n} без ключа — в приложении оно будет только для чтения`);
     }
   }
-  return { md: out.join("\n"), exercises: exs.length, withKey: exs.filter((e) => e.answers.some((l) => l.trim())).length, log };
+  return { md: out.join("\n"), exercises: exs.length, withKey: exs.filter((e) => e.answers.some((l) => l.trim())).length, log, level };
 }

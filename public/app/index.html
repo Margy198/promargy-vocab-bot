@@ -259,6 +259,13 @@
   .lesson .ln { position: absolute; left: 14px; bottom: 0; height: 2px; background: var(--g-accent); width: 0; }
   .lesson.read .ln { width: calc(100% - 28px); }
   .navbtns { display: flex; gap: 12px; margin-top: 18px; }
+  /* автопрокрутка к кнопке не должна оставлять ее под нижним меню (check-up 20.12) */
+  .navbtns, .navbtns .btn, .opt, #dr-next { scroll-margin-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 14px); }
+  .head.compact { padding: 12px 16px 10px; margin-bottom: 10px; } .head.compact .sub { margin-top: 2px; }
+  /* название упражнения над заданием — не больше двух строк; на низких экранах (iPhone SE внутри Telegram) все компактнее,
+     чтобы четыре варианта ответа помещались без прокрутки */
+  .ex-ttl { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  @media (max-height: 640px) { .ex-ttl { font-size: 16px; -webkit-line-clamp: 1; } .opt { padding: 10px 14px; margin-top: 7px; font-size: 15px; } .card.ex { padding: 12px 14px; } .card.ex .content { font-size: 15px !important; } }
   .navbtns .btn { background: var(--g-aqua); font-size: 14px; }
   .navbtns .btn.primary { background: var(--g-accent); }
   .navbtns .btn:disabled { opacity: .4; }
@@ -1572,16 +1579,22 @@
   }
   // Режим «вписывать ответ самому» (включает преподаватель командой /inputmode): задания
   // с выбором из коротких английских вариантов показываются полем ввода — выбирать из
-  // готового слишком легко. Кириллица (чтения, «верно», «оба») и длинные фразы остаются кнопками.
+  // готового слишком легко. Кириллица (чтения, «верно») и длинные фразы остаются кнопками; пары «А / Б / оба»
+  // вписываются, для «оба» под полем есть кнопка. «Найди ошибку» у всех учеников идет своим потоком в два шага.
   function adaptTypeInput(t) {
     if (!t || !t.drills || !(state.course && state.course.typeInput)) return t;
     const lat = (s) => /^[A-Za-z][A-Za-z' .,!?-]*$/.test(String(s || ""));
     const drills = t.drills.map((d) => {
-      if (d.type !== "choice" || !Array.isArray(d.options) || d.correct == null) return d;
+      if (d.type !== "choice" || !Array.isArray(d.options) || d.correct == null || d.mode === "fix") return d;
+      // «оба» как вариант: остальные вписываются, а для «оба» под полем остается кнопка — она есть у всех
+      // пунктов упражнения с этим вариантом, поэтому само наличие кнопки ответа не выдает
+      const bothIdx = d.options.findIndex((o) => /^(оба|both)$/i.test(String(o).trim()));
+      const rest = d.options.filter((_, k) => k !== bothIdx);
+      if (!rest.length || !rest.every(lat) || rest.some((o) => String(o).split(/\s+/).length > 6)) return d;
+      if (bothIdx === d.correct) return Object.assign({}, d, { type: "type", answer: "оба", accept: ["оба"], bothBtn: true, bothRight: rest, typedFrom: "choice", options: undefined, correct: undefined });
       const ans = String(d.options[d.correct] || "");
-      if (!lat(ans) || ans.split(/\s+/).length > 6 || !d.options.every(lat)) return d;
       const a = ans.replace(/[.!?]\s*$/, "");
-      return Object.assign({}, d, { type: "type", answer: a, accept: [a], typedFrom: "choice", options: undefined, correct: undefined });
+      return Object.assign({}, d, { type: "type", answer: a, accept: [a], typedFrom: "choice", bothBtn: bothIdx >= 0, options: undefined, correct: undefined });
     });
     return Object.assign({}, t, { drills });
   }
@@ -1695,8 +1708,11 @@
     if (l.kind === "algorithm") return algorithmHtml(t);
     const s = sec(l.kind); return s ? s.html : "";
   }
-  function lessonHeader(t, l, i, total, extraClass) {
+  function lessonHeader(t, l, i, total, extraClass, compact) {
     const lv = levelOfTopic(t.id);
+    // экран заданий: длинное название страницы занимало треть экрана и выталкивало варианты под меню —
+    // оставляем ссылку «назад» с коротким названием и номер шага (Маргарита, 20.12)
+    if (compact) return `<div class="head compact ${extraClass || ""}"><div class="row between" style="align-items:center">${backLink(t.title.length > 28 ? t.title.slice(0, 28) + "…" : t.title)}<div class="sub" style="white-space:nowrap">Шаг ${i + 1} из ${total}</div></div></div>`;
     return `<div class="head ${extraClass || ""}"><div class="row between"><div>${backLink(t.title.length > 24 ? t.title.slice(0, 24) + "…" : t.title)}<div class="ttl" style="margin-top:6px">${esc(t.title)}</div><div class="sub">Шаг ${i + 1} из ${total}${lv && lv.code ? ` · ${esc(lvName(lv.code))}` : ""}</div></div><span class="tag" style="margin-top:28px${lv && lv.code ? "" : ";display:none"}">${esc(lv ? lvName(lv.code) : "")}</span></div></div>`;
   }
   function navButtons(i, total) {
@@ -1956,7 +1972,14 @@
     .replace(/'m\b/g, " am").replace(/'re\b/g, " are").replace(/'ve\b/g, " have").replace(/'ll\b/g, " will");
   const normAns = (x) => unContract(String(x || "").toLowerCase().replace(/[’‘]/g, "'")).replace(/[.!?,;:"«»—–]+/g, " ").replace(/\s+/g, " ").trim();
   const DRILL_TASK = { fix: "Исправь ошибку — собери верное предложение", translate: "Переведи на английский", transform: "Собери ответ из слов", fill: "Вставь пропуск — собери предложение" };
-  function drillReset(st) { st.picked = null; st.built = []; st.sel = []; st.checked = false; st.shown = false; st.result = null; st.typed = ""; st.ai = null; }
+  function drillReset(st) { st.picked = null; st.built = []; st.sel = []; st.checked = false; st.shown = false; st.result = null; st.typed = ""; st.ai = null; st.fixSaid = null; st.overruled = false; st.salt = (Math.random() * 0x7fffffff) | 0; }
+  // «Найди ошибку» (Маргарита, 20.12): раньше два готовых предложения выдавали ответ оформлением — верным всегда
+  // было то, что отличается от вопроса. Теперь шаг 1 одинаков для всех пунктов («есть ошибка / ошибки нет»),
+  // шаг 2 — ученик сам правит предложение в поле. Исправленный вариант до ответа не показывается.
+  const isFixFlow = (d) => d.type === "choice" && d.mode === "fix" && Array.isArray(d.options) && d.options.length >= 2;
+  const fixHasErr = (d) => !/ошибки нет/i.test(String(d.options[d.correct] || ""));
+  const fixWrongIdx = (d) => d.options.findIndex((_, k) => k !== d.correct);
+  const fixOrig = (d) => (fixHasErr(d) ? String(d.options[fixWrongIdx(d)] || strip(d.q)) : strip(d.q));
   // Проверка перевода ИИ: совет под вариантом из ключа; ключ Маргариты остается главным
   function drillAiStart(d, st) {
     if (st.ai || DEMO || d.type !== "type" || d.mode !== "translate" || !st.typed.trim()) return;
@@ -1966,7 +1989,7 @@
       .catch(() => { st.ai = { off: true }; renderStudy(); });
   }
   function drillPool(d) { return shuffled(d.tiles.concat(d.traps || []).map((w, k) => ({ w, k })), seedOf(d.id)); }
-  function drillCorrectText(d) { return d.type === "choice" ? d.options[d.correct] : d.type === "pick" ? d.correct.map((k) => d.options[k]).join(" / ") : d.type === "build" ? (d.full || d.answer) : d.type === "type" ? (d.full || (d.mode === "translate" ? d.accept[0] + (d.accept.length > 1 ? ` (также: ${d.accept.slice(1).join(" / ")})` : "") : d.accept.join(" / "))) : ""; }
+  function drillCorrectText(d) { if (d.bothRight) return `оба варианта: ${d.bothRight.join(" / ")}`; return d.type === "choice" ? d.options[d.correct] : d.type === "pick" ? d.correct.map((k) => d.options[k]).join(" / ") : d.type === "build" ? (d.full || d.answer) : d.type === "type" ? (d.full || (d.mode === "translate" ? d.accept[0] + (d.accept.length > 1 ? ` (также: ${d.accept.slice(1).join(" / ")})` : "") : d.accept.join(" / "))) : ""; }
   function drillHtml(d, st, e, counter) {
     if (DEMO) window.__curDrill = d;
     // «Вспоминать самой» действует только на слова в боте: задания из Notion и курса всегда с кнопками
@@ -1998,9 +2021,18 @@
         ? `<textarea class="tl-input" id="dr-input" rows="3" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" style="resize:vertical;min-height:72px;font:inherit" placeholder="${tv("Напиши перевод", "Напишите перевод")}" ${st.checked ? "disabled" : ""}>${esc(st.typed)}</textarea>
         ${!st.checked ? `<div class="navbtns"><button class="btn" id="dr-giveup">Не знаю</button><button class="btn primary" id="dr-tcheck">Проверить</button></div>` : ""}`
         : `<input class="tl-input" id="dr-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${tv("Твой ответ", "Ваш ответ")}" value="${esc(st.typed)}" ${st.checked ? "disabled" : ""}>
-        ${!st.checked ? `<div class="navbtns"><button class="btn" id="dr-giveup">Не знаю</button><button class="btn primary" id="dr-tcheck">Проверить</button></div>` : ""}`;
+        ${!st.checked ? `${d.bothBtn ? `<button class="opt" id="dr-both" style="font-size:15px;padding:11px 16px">Оба варианта верны</button>` : ""}<div class="navbtns"><button class="btn" id="dr-giveup">Не знаю</button><button class="btn primary" id="dr-tcheck">Проверить</button></div>` : ""}`;
+    } else if (isFixFlow(d)) {
+      const hasErr = fixHasErr(d); const done = st.result !== null; const said = st.fixSaid;
+      const cls = (v) => (done ? ((v === "yes") === hasErr ? "ok" : said === v ? "bad" : "dim") : said === v ? "ok" : said ? "dim" : "");
+      body = `<div class="muted" style="margin-top:12px;font-size:13px">Есть ли в предложении ошибка?</div>
+        <button class="opt ${cls("yes")}" data-fx="yes" ${said || done ? "disabled" : ""}>Есть ошибка</button><button class="opt ${cls("no")}" data-fx="no" ${said || done ? "disabled" : ""}>Ошибки нет</button>`;
+      if (said === "yes" && hasErr) body += `<div class="muted" style="margin-top:14px;font-size:13px">${tv("Исправь", "Исправьте")} предложение прямо в поле</div>
+        <textarea class="tl-input" id="dr-finput" rows="3" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="resize:vertical;min-height:72px;font:inherit;margin-top:6px" ${st.checked ? "disabled" : ""}>${esc(st.typed)}</textarea>
+        ${!st.checked ? `<div class="navbtns"><button class="btn" id="dr-fgiveup">Не знаю</button><button class="btn primary" id="dr-fcheck">Проверить</button></div>` : ""}`;
     } else if (d.type === "choice") {
-      const order = shuffled(d.options.map((_, k) => k), seedOf(d.id));
+      // порядок вариантов меняется при каждом показе задания: иначе при повторе запоминается место кнопки
+      const order = shuffled(d.options.map((_, k) => k), seedOf(d.id) ^ (st.salt || 0));
       const answered = st.picked !== null;
       body = order.map((k) => `<button class="opt ${answered ? (k === d.correct ? "ok" : k === st.picked ? "bad" : "dim") : ""}" data-k="${k}" ${answered ? "disabled" : ""}>${esc(d.options[k])}</button>`).join("");
     } else if (d.type === "pick") {
@@ -2022,7 +2054,8 @@
       // перевод предложений: несовпадение с ключом — не ошибка, показываем вариант из ключа без «неверно» и засчитываем
       const soft = d.type === "type" && d.mode === "translate" && !ok;
       // свой вариант не совпал с ключом: показываем ключ и даем засчитать, если по смыслу то же самое
-      const own = d.type === "type" && !ok && !soft && st.typed.trim() && !st.overruled;
+      const fixTyped = isFixFlow(d) && st.fixSaid === "yes" && fixHasErr(d);
+      const own = (d.type === "type" || fixTyped) && !ok && !soft && st.typed.trim() && !st.overruled && normAns(st.typed) !== normAns(fixTyped ? fixOrig(d) : "");
       // блок проверки ИИ под переводом: подсказка, не приговор
       let ai = "";
       if (d.type === "type" && d.mode === "translate" && st.ai && !st.ai.off) {
@@ -2036,7 +2069,7 @@
       }
       fb = `<div class="card" style="margin-top:14px;background:${ok ? "var(--ok-bg)" : soft ? "var(--soft)" : "var(--bad-bg)"}"><div style="font-size:15px;font-weight:500;${ok ? "color:var(--ok-fg)" : soft ? "" : "color:var(--bad-fg)"}">${ok ? "Верно!" : soft ? (st.typed.trim() ? "Сравни с ключом" : "Вариант из ключа") : own ? "Сверь с ключом" : "Не совсем"}</div>
         ${!ok || d.type === "build" || (d.type === "type" && d.full) ? `<div style="margin-top:6px;font-size:16px">${soft ? "" : "Правильно: "}<b>${esc(drillCorrectText(d))}</b></div>` : ""}${d.wrongFull ? `<div class="muted" style="margin-top:4px;font-size:14px">✗ а не: ${esc(d.wrongFull)}</div>` : ""}${d.rdA ? `<div class="muted" style="margin-top:4px;font-size:14px">🔊 ${esc(d.rdA)}</div>` : ""}
-        ${d.type === "type" && d.full && !ok ? `<div class="muted" style="margin-top:4px;font-size:14px">В пропуск: ${esc(d.accept.join(" / "))}</div>` : ""}${d.mode === "translate" && st.typed && st.typed.trim() ? `<div class="muted" style="margin-top:4px;font-size:14px">${tv("Твой", "Ваш")} ответ: ${esc(st.typed.trim())}</div>` : ""}${ai}${note}</div>${ok || soft ? "" : explain()}
+        ${d.type === "type" && d.full && !ok ? `<div class="muted" style="margin-top:4px;font-size:14px">В пропуск: ${esc(d.accept.join(" / "))}</div>` : ""}${(d.mode === "translate" || (fixTyped && !ok)) && st.typed && st.typed.trim() ? `<div class="muted" style="margin-top:4px;font-size:14px">${tv("Твой", "Ваш")} ответ: ${esc(st.typed.trim())}</div>` : ""}${ai}${note}</div>${ok || soft ? "" : explain()}
         <div class="navbtns">${own ? `<button class="btn" id="dr-own">У меня то же самое ✓</button>` : ""}${!ok ? `<button class="btn" id="dr-note">📝 В заметки</button>` : ""}<button class="btn primary" id="dr-next">Дальше</button></div>`;
     }
     return head + body + fb;
@@ -2061,9 +2094,27 @@
       const okSet = new Set([d.answer, ...(d.accept || [])].map(normAns));
       st.checked = true; finish(okSet.has(normAns(said))); renderStudy();
     });
+    // «Найди ошибку»: шаг 1 — есть ли ошибка, шаг 2 — исправить в поле
+    root.querySelectorAll(".opt[data-fx]").forEach((b) => b.addEventListener("click", () => {
+      if (st.fixSaid || st.result !== null) return; const hasErr = fixHasErr(d); st.fixSaid = b.dataset.fx;
+      if (st.fixSaid === "no") { st.picked = hasErr ? fixWrongIdx(d) : d.correct; finish(!hasErr); }
+      else if (!hasErr) { st.picked = fixWrongIdx(d); finish(false); }
+      else { st.typed = fixOrig(d); haptic(); }
+      renderStudy();
+    }));
+    const finp = root.querySelector("#dr-finput");
+    const fcheck = () => { st.typed = finp.value; if (!st.typed.trim()) { finp.focus(); return; } st.checked = true;
+      const okSet = new Set([d.options[d.correct], ...(d.accept || [])].map(normAns));
+      const hit = okSet.has(normAns(st.typed)); st.picked = hit ? d.correct : fixWrongIdx(d); finish(hit); renderStudy(); };
+    if (finp) { finp.addEventListener("input", () => { st.typed = finp.value; }); finp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); fcheck(); } });
+      if (!st.checked) { try { finp.focus({ preventScroll: true }); finp.setSelectionRange(finp.value.length, finp.value.length); } catch (err) {} setTimeout(() => { try { finp.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (err) {} }, 80); } }
+    const fc = root.querySelector("#dr-fcheck"); if (fc) fc.addEventListener("click", fcheck);
+    const fg = root.querySelector("#dr-fgiveup"); if (fg) fg.addEventListener("click", () => { st.typed = ""; st.checked = true; st.picked = fixWrongIdx(d); finish(false); renderStudy(); });
+    const bo = root.querySelector("#dr-both"); if (bo) bo.addEventListener("click", () => { st.typed = "оба"; st.checked = true; st.overruled = true; finish(d.answer === "оба"); renderStudy(); });
     const inp = root.querySelector("#dr-input");
     const tcheck = () => { st.typed = inp.value; if (!st.typed.trim()) { inp.focus(); return; } st.checked = true;
       const hit = d.accept.map(normAns).includes(normAns(st.typed));
+      if (!hit && d.bothRight) st.overruled = true;
       // перевод: несовпадение — не ошибка, без «error»-вибрации, просто показываем ключ; параллельно зовем ИИ
       if (d.mode === "translate" && !hit) { st.result = false; haptic("medium"); drillAiStart(d, st); renderStudy(); return; }
       finish(hit); if (d.mode === "translate") drillAiStart(d, st); renderStudy(); };
@@ -2120,6 +2171,7 @@
   const mistakeBuf = { id: null, title: "", items: [], results: [], timer: null };
   function drillGiven(d, st) {
     try {
+      if (isFixFlow(d) && st.fixSaid) return st.fixSaid === "no" ? "Ошибки нет" : (st.typed && st.typed.trim()) || "Есть ошибка";
       if (d.type === "choice") return st.picked === null || st.picked === undefined ? "" : String(d.options[st.picked] || "");
       if (d.type === "pick") return (st.sel || []).map((k) => d.options[k]).join(" / ");
       if (d.type === "build") { const pool = drillPool(d); return (st.built || []).map((k) => (pool.find((x) => x.k === k) || {}).w || "").join(" "); }
@@ -2209,7 +2261,7 @@
     }
     if (st.theoryPrompt) return renderTheoryPrompt(root, `${hdr}${exBar}`);
     const d = list[st.item]; if (st.dk !== d.id) { drillReset(st); st.dk = d.id; }
-    root.innerHTML = `${hdr}${exBar}<h2 style="margin-top:0">${esc(title)}</h2><div class="bar" style="margin:6px 0 12px"><i style="width:${Math.round((st.item / n) * 100)}%"></i></div>
+    root.innerHTML = `${hdr}${exBar}<h2 class="ex-ttl" style="margin-top:0">${esc(title)}</h2><div class="bar" style="margin:6px 0 12px"><i style="width:${Math.round((st.item / n) * 100)}%"></i></div>
       ${drillHtml(d, st, e, `Задание ${st.item + 1} из ${n}`)}
       <div class="navbtns" style="margin-top:10px"><button class="btn" id="ex-prev" ${st.item === 0 && st.ex === 0 ? "disabled" : ""}>Назад</button><button class="btn" id="ex-skip">Пропустить</button></div><div style="height:16px"></div>`;
     bindDrill(root, d, st, (ok) => { if (ok) st.score++; else noteMistake(t, d, st); st.item++; trackWrongRun(st, ok); drillReset(st); renderStudy(); window.scrollTo(0, 0); });
@@ -2254,7 +2306,7 @@
     if (st.ex === undefined) { const pos = (state.topicProgress && state.topicProgress.pos) || null; st.ex = pos ? pos.ex || 0 : 0; st.item = pos ? pos.item || 0 : 0; st.shown = false; st.score = pos ? pos.score || 0 : 0; }
     const total = t.exercises.length; const e = t.exercises[st.ex];
     if (st.ex >= total) savePos(t, st, true); else savePos(t, st);
-    const hdr = lessonHeader(t, l, i, lessons.length, "lavender");
+    const hdr = lessonHeader(t, l, i, lessons.length, "lavender", true);
     if (!e) { // всё пройдено
       const res = t.exercises.map((x) => lsGet(exKey(t.id, x.n), null)).filter(Boolean);
       const okSum = res.reduce((a, r) => a + r.ok, 0), totSum = res.reduce((a, r) => a + r.total, 0);

@@ -1,0 +1,54 @@
+// «Ответ никогда не врет»: правильный ответ задания обязан состоять из слов ключа Маргариты
+// (или самого пункта). Общая проверка для check-exercises.mjs (страницы учеников) и lint-drills.mjs (курс).
+// Появилась после check-up 20.12: пункт на форму глагола «... (be) in Turkish» с ключом «to be» стал
+// заданием на артикль с ответом «без артикля», а «… car is very fast» при ключе «The car…» — «без артикля».
+import { htmlToText, splitItems } from "../netlify/lib/drill-builder.mjs";
+
+const T = (h) => htmlToText(String(h || ""));
+const low = (s) => T(s).toLowerCase().replace(/[’`]/g, "'").replace(/ё/g, "е");
+const words = (s) => low(s).match(/[a-zà-ÿœа-я0-9]+(?:'[a-zà-ÿ]+)?/g) || [];
+const SKIP_SRC = new Set(["legend", "dash", "geo"]);
+const LABEL_RX = /^(верно, ошибки нет|есть ошибка|ничего не нужно)$/;
+
+// raw — исходный текст пункта (до превращения в задание); если его нет, берется текст вопроса
+export function answerNotFromKey(d, raw) {
+  if (!d || SKIP_SRC.has(d.src)) return null;
+  let ans = "";
+  if (d.type === "choice" && Array.isArray(d.options)) ans = T(d.options[d.correct]);
+  else if (d.type === "type" || d.type === "build") ans = String((d.accept && d.accept[0]) || d.answer || "");
+  else return null;
+  if (!ans || LABEL_RX.test(low(ans).trim())) return null;
+  const src = `${T(d.key)} ${T(raw || "")} ${T(d.q)} ${T(d.full || "")} ${T(d.hint || "")}`;
+  const pool = new Set(words(src)); const flat = low(src);
+  for (const w of [...pool]) if (w.endsWith("n't")) { pool.add(w.slice(0, -3)); pool.add("not"); }
+  if (/\bcan't\b/.test(flat)) pool.add("can"); if (/\bwon't\b/.test(flat)) pool.add("will");
+  const bare = new Set([...pool].map((w) => w.replace(/'/g, "")));
+  const miss = [];
+  for (const w of words(ans.replace(/без артикля/gi, " ").replace(/…/g, " "))) {
+    if (pool.has(w) || bare.has(w.replace(/'/g, ""))) continue;
+    // приставка, ударный слог, стянутая форма — часть слова из ключа: «ir» в irresponsible, «TEA» в TEAcher, «'ll»
+    if ((d.src === "sib" || d.src === "align" || /'/.test(w) || w.length <= 3) && flat.includes(w)) continue;
+    miss.push(w);
+  }
+  if (miss.length) return `слов ответа «${ans.slice(0, 50)}» нет ни в ключе, ни в пункте: ${[...new Set(miss)].slice(0, 5).join(", ")}`;
+  // «без артикля» — только когда ключ это прямо показывает: прочерк в начале ключа или перед следующим словом,
+  // слова «без артикля / нулевой», либо в ключе соседние слова пункта стоят подряд без артикля
+  if (d.type === "choice" && /без артикля/i.test(ans)) {
+    const key = T(d.key); const q = T(d.q);
+    const segs = q.split(/…|\.{3}|_{2,}/);
+    const parts = ans.split(/\s*…\s*/);
+    for (let g = 0; g < parts.length && g + 1 < segs.length; g++) {
+      if (!/без артикля/i.test(parts[g])) continue;
+      const prev = (segs[g].match(/[A-Za-z']+/g) || []).pop() || ""; const next = (segs[g + 1].replace(/^\s*\([^()]*\)/, "").match(/[A-Za-z']+/) || [""])[0];
+      const e = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const ok = /без артикля|нулев|не нужен|no article|zero|∅/i.test(key) || /^\s*[—–-]/.test(key)
+        || (next && new RegExp(`[—–-]\\s*${e(next)}\\b`, "i").test(key))
+        || (prev && next && new RegExp(`\\b${e(prev)}\\s+${e(next)}\\b`, "i").test(key))
+        || (!prev && next && new RegExp(`^\\W*${e(next)}\\b`, "i").test(key));
+      if (!ok) return `ответ «без артикля» не подтвержден ключом «${key.slice(0, 50)}»`;
+    }
+  }
+  return null;
+}
+// исходные тексты пунктов упражнения по номеру пункта
+export function rawItems(ex) { try { return splitItems(ex.html); } catch { return []; } }
