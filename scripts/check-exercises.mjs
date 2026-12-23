@@ -49,10 +49,14 @@ for (const f of process.argv.slice(2)) {
   }
 
   // 5. Перепутанные / дублирующиеся ключи: один и тот же ответ у разных пунктов
+  const OWN_OPTIONS = new Set(["alt", "tail", "midalt", "inline", "ab", "arrow"]);
   const seen = new Map();
   for (const d of drills) {
     const a = norm((d.accept && d.accept[0]) || d.answer || (d.options && d.options[d.correct]) || "");
     if (!a || a.length < 12 || /^верно/.test(a)) continue; // «верно, ошибки нет» законно повторяется
+    // Варианты записаны в самом пункте и ключ совпал с одним из них — сдвига быть не может:
+    // два пункта с ответом «in the evening» в упражнении на предлоги законны.
+    if (d.type === "choice" && OWN_OPTIONS.has(d.src)) continue;
     const k = `${d.ex}|${a}`;
     if (seen.has(k)) problems.push(`у пунктов ${seen.get(k) + 1} и ${d.i + 1} (упр. ${d.ex}) ОДИНАКОВЫЙ ответ «${a.slice(0, 40)}…» — ключи могли сдвинуться`);
     else seen.set(k, d.i);

@@ -215,10 +215,24 @@ export function stripOptionsFromQ(d) {
   }
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const seqs = opts.length === 2 ? [opts, [opts[1], opts[0]]] : [opts];
+  const GAP = /\.{3}|…|_{2,}/;
   for (const seq of seqs) {
-    const body = "\\(?\\s*" + seq.map(esc).join("\\s*\\/\\s*") + "\\s*\\)?";
-    // только ХВОСТ текста: группа в середине обозначает сам пропуск («My friends (is / are) from Brazil»)
-    if (!new RegExp(body + "\\s*[.!?]?\\s*$", "i").test(htmlToText(d.q).trim())) continue;
+    const group = seq.map(esc).join("\\s*\\/\\s*");
+    const body = "\\(?\\s*" + group + "\\s*\\)?";
+    const plain = htmlToText(d.q).trim();
+    // Группа вариантов в скобках, а другого пропуска в пункте нет — группа и есть пропуск, где бы она
+    // ни стояла: «(Last night / In last night) I could not sleep», «It usually (takes / took) nine hours»,
+    // «I walk to the centre (in the morning / at the morning).». На ее место ставим «…»: варианты уже
+    // на кнопках, а без метки пропуска хвостовая группа просто исчезала и оставалось готовое предложение.
+    const paren = new RegExp("\\(\\s*" + group + "\\s*\\)", "gi");
+    const hits = plain.match(paren) || [];
+    if (hits.length === 1 && !GAP.test(plain.replace(paren, "")) && (String(d.q).match(paren) || []).length === 1) {
+      const nq = String(d.q).replace(paren, " … ").replace(/\s{2,}/g, " ").replace(/…\s+([.,!?;:])/g, "…$1").replace(/…\.\s*$/, "…").trim();
+      if (htmlToText(nq).trim()) { d.q = nq; d.optsGap = true; }
+      break;
+    }
+    // только ХВОСТ текста без скобок или при другом пропуске в пункте: «I ___ happy. (am / is)», «— am / is»
+    if (!new RegExp(body + "\\s*[.!?]?\\s*$", "i").test(plain)) continue;
     const rx = new RegExp(body + "\\s*([.!?])?\\s*$", "i");
     const qt = String(d.q).replace(/\s+$/, "");
     const nq = qt.replace(rx, "$1").replace(/\s{2,}/g, " ").replace(/\s+([.,!?;:])/g, "$1").trim();

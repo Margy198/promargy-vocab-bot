@@ -1586,6 +1586,8 @@
     const lat = (s) => /^[A-Za-z][A-Za-z' .,!?-]*$/.test(String(s || ""));
     const drills = t.drills.map((d) => {
       if (d.type !== "choice" || !Array.isArray(d.options) || d.correct == null || d.mode === "fix") return d;
+      // варианты стояли на месте пропуска и в вопросе заменены на «…»: вписывать вслепую нечестно, остаются кнопки
+      if (d.optsGap) return d;
       // «оба» как вариант: остальные вписываются, а для «оба» под полем остается кнопка — она есть у всех
       // пунктов упражнения с этим вариантом, поэтому само наличие кнопки ответа не выдает
       const bothIdx = d.options.findIndex((o) => /^(оба|both)$/i.test(String(o).trim()));
