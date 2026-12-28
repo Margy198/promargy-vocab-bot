@@ -1268,17 +1268,65 @@
     if (Date.now() - Date.parse(last.at || 0) > 3 * 24 * 3600 * 1000) return false;
     await openTopic(last.id);
     const t = state.topic; if (!t || t.id !== last.id) return false;
-    const pos = (state.topicProgress && state.topicProgress.pos) || null; if (!pos) return false;
+    const pos = bestPos(t.id); if (!pos) return false;
     const lessons = lessonsOf(t); const i = lessons.findIndex((l) => l.kind === "exercises"); if (i < 0) return false;
     go("exercises", { id: t.id, i, ex: pos.ex || 0, item: pos.item || 0, shown: false, score: pos.score || 0, resumed: true });
     toast("Продолжаем с того места, где остановились");
     return true;
   }
-  function savePos(t, st, done) {
-    if (!t || !t.id || DEMO) return;
-    clearTimeout(savePos.tm);
-    savePos.tm = setTimeout(() => { api("posSet", { id: t.id, i: st.i || 0, ex: st.ex || 0, item: st.item || 0, score: st.score || 0, done: !!done }).catch(() => {}); if (state.course) state.course.last = done ? null : { id: t.id, at: new Date().toISOString() }; }, done ? 0 : 400);
+  // ---------- Сохранение места в упражнениях ----------
+  // Маргарита, 28.12: прошла несколько заданий, нечаянно вышла — начинать пришлось сначала. Раньше место
+  // уходило на сервер только через 400 мс после перерисовки и терялось, если приложение закрыли раньше
+  // или не было связи; при повторном входе место бралось из старой сохраненной копии темы.
+  // Теперь: 1) место пишется в память телефона сразу, на каждом задании; 2) на сервер уходит при изменении,
+  // каждые 15 секунд и в момент сворачивания или закрытия; 3) при входе берется самая свежая из двух записей.
+  const posKey = (id) => "pos:" + id;
+  function bestPos(id) {
+    const srv = (state.topic && state.topic.id === id && state.topicProgress && state.topicProgress.pos) || null;
+    const loc = lsGet(posKey(id), null);
+    if (!loc) return srv; if (!srv) return loc;
+    return Date.parse(loc.at || 0) >= Date.parse(srv.at || 0) ? loc : srv;
   }
+  function savePos(t, st, done) {
+    if (!t || !t.id) return;
+    const pos = { i: st.i || 0, ex: st.ex || 0, item: st.item || 0, score: st.score || 0 };
+    const key = `${t.id}|${pos.i}|${pos.ex}|${pos.item}|${pos.score}|${done ? 1 : 0}`;
+    if (savePos.key === key) return; // место не изменилось
+    savePos.key = key;
+    const at = new Date().toISOString();
+    if (done) { try { localStorage.removeItem(posKey(t.id)); } catch (e) {} } else lsSet(posKey(t.id), { ...pos, at });
+    if (state.topic && state.topic.id === t.id && state.topicProgress) { if (done) delete state.topicProgress.pos; else state.topicProgress.pos = { ...pos, at }; }
+    if (state.course) state.course.last = done ? null : { id: t.id, at };
+    if (DEMO) return;
+    savePos.pending = { id: t.id, ...pos, done: !!done };
+    clearTimeout(savePos.tm);
+    savePos.tm = setTimeout(() => flushPos(false), done ? 0 : 400);
+  }
+  // keepalive — запрос доходит, даже если приложение в этот момент закрывают
+  function flushPos(closing) {
+    const body = savePos.pending; if (!body) return; savePos.pending = null; clearTimeout(savePos.tm);
+    if (closing) { try { fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ initData, appToken, action: "posSet" }, body)), keepalive: true }).catch(() => {}); } catch (e) {} return; }
+    api("posSet", body).catch(() => {});
+  }
+  // Тренировка «вперемешку»: очередь заданий и счет живут в памяти телефона, чтобы после выхода продолжить с того же задания
+  const trainKey = (id) => "train:" + id;
+  function saveTraining() {
+    const st = state.study, t = state.topic; if (!st || st.view !== "train" || !t || t.id !== st.id || !Array.isArray(st.queue)) return;
+    if (st.pos >= st.queue.length) { try { localStorage.removeItem(trainKey(t.id)); } catch (e) {} return; }
+    lsSet(trainKey(t.id), { queue: st.queue, pos: st.pos, score: st.score, firstTotal: st.firstTotal, requeued: st.requeued || [], at: Date.now() });
+  }
+  function restoreTraining(t, st, byId) {
+    const sv = lsGet(trainKey(t.id), null);
+    if (!sv || !Array.isArray(sv.queue) || !sv.queue.length || sv.pos >= sv.queue.length || !sv.pos) return false;
+    if (Date.now() - (sv.at || 0) > 3 * 24 * 3600 * 1000) return false;
+    if (!sv.queue.every((id) => byId.has(id))) return false; // страницу пересобрали — задания уже другие
+    st.queue = sv.queue; st.pos = sv.pos; st.score = sv.score || 0; st.firstTotal = sv.firstTotal || sv.queue.length; st.requeued = sv.requeued || []; drillReset(st);
+    return true;
+  }
+  function autosave(closing) { try { flushPos(closing); saveTraining(); } catch (e) {} }
+  setInterval(() => autosave(false), 15000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") autosave(true); });
+  window.addEventListener("pagehide", () => autosave(true));
   function renderStudyHome(root) {
     if (isTeacherMode()) return renderTeacher(root, true);
     if (!state.resumed && state.course && state.course.last) { state.resumed = true; resumeLast(); }
@@ -1777,7 +1825,7 @@
   }
   function openLesson(i) {
     const t = state.topic; const lessons = lessonsOf(t); const l = lessons[i]; if (!l) return;
-    if (l.kind === "exercises") { const pos = (state.topicProgress && state.topicProgress.pos) || null; return go("exercises", { id: t.id, i, ex: pos ? pos.ex || 0 : 0, item: pos ? pos.item || 0 : 0, shown: false, score: pos ? pos.score || 0 : 0 }); }
+    if (l.kind === "exercises") { const pos = bestPos(t.id); return go("exercises", { id: t.id, i, ex: pos ? pos.ex || 0 : 0, item: pos ? pos.item || 0 : 0, shown: false, score: pos ? pos.score || 0 : 0 }); }
     if (l.kind === "selfcheck") return go("selfcheck", { id: t.id, i });
     go("lesson", { id: t.id, i });
   }
@@ -2359,6 +2407,7 @@
     const t = state.topic; if (!t || t.id !== state.study.id) return state.study.id === "mistakes" ? go("home") : openTopic(state.study.id);
     const mist = t.id === "mistakes";
     const st = state.study; const byId = new Map((t.drills || []).map((d) => [d.id, d]));
+    if (!st.queue && restoreTraining(t, st, byId)) toast(`Продолжаем с задания ${Math.min(st.pos + 1, st.firstTotal)} из ${st.firstTotal}`);
     if (!st.queue) {
       const pool = (t.drills || []).filter((d) => d.type !== "recall");
       st.queue = shuffled(pool.map((d) => d.id), (Date.now() >>> 0) || 7).slice(0, 20); st.pos = 0; st.score = 0; st.firstTotal = st.queue.length; st.requeued = []; drillReset(st);
@@ -2368,6 +2417,7 @@
       root.innerHTML = `${head}<div class="card cream" style="text-align:center;margin-top:14px"><div class="big">${st.score}<span style="font-size:20px;color:var(--muted)"> / ${st.firstTotal}</span></div><div style="margin-top:6px">${st.score >= st.firstTotal ? "Без ошибок!" : "Ошибки повторились в конце — так они лучше запоминаются"}</div></div>
         <div class="navbtns"><button class="btn" id="tr-topic">${mist ? "На главную" : "К теме"}</button><button class="btn primary" id="tr-more">Ещё 20</button></div>`;
       $("#tr-topic").addEventListener("click", () => (mist ? go("home") : go("topic", { id: t.id })));
+      saveTraining();
       $("#tr-more").addEventListener("click", () => { st.queue = null; renderStudy(); });
       showCheer(root, st.score, st.firstTotal, `${t.id}:train`);
       return;
@@ -2382,14 +2432,14 @@
       if (!repeat && ok) st.score++;
       if (!ok) noteMistake(mist ? { id: d._topicId, title: d._topicTitle } : t, mist ? { ...d, id: d._src } : d, st);
       if (!ok && !st.requeued.includes(d.id)) { st.requeued.push(d.id); st.queue.push(d.id); }
-      st.pos++; trackWrongRun(st, ok); drillReset(st); renderStudy(); window.scrollTo(0, 0);
+      st.pos++; trackWrongRun(st, ok); drillReset(st); saveTraining(); renderStudy(); window.scrollTo(0, 0);
     });
   }
   function renderExercises(root) {
     const t = state.topic; if (!t || t.id !== state.study.id) return openTopic(state.study.id);
     const lessons = lessonsOf(t); const i = state.study.i; const l = lessons[i]; markRead(t.id, l);
     const st = state.study;
-    if (st.ex === undefined) { const pos = (state.topicProgress && state.topicProgress.pos) || null; st.ex = pos ? pos.ex || 0 : 0; st.item = pos ? pos.item || 0 : 0; st.shown = false; st.score = pos ? pos.score || 0 : 0; }
+    if (st.ex === undefined) { const pos = bestPos(t.id); st.ex = pos ? pos.ex || 0 : 0; st.item = pos ? pos.item || 0 : 0; st.shown = false; st.score = pos ? pos.score || 0 : 0; }
     const total = t.exercises.length; const e = t.exercises[st.ex];
     if (st.ex >= total) savePos(t, st, true); else savePos(t, st);
     const hdr = lessonHeader(t, l, i, lessons.length, "lavender", true);
