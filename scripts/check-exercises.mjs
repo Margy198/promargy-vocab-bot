@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { normalizeHomework } from "../netlify/lib/homework-normalizer.mjs";
 import { buildTopic } from "../netlify/lib/course-builder.mjs";
 import { buildTopicDrills, htmlToText } from "../netlify/lib/drill-builder.mjs";
-import { answerNotFromKey, rawItems } from "./answer-check.mjs";
+import { answerNotFromKey, optionLeak, rawItems } from "./answer-check.mjs";
 
 let bad = 0;
 const strip = (h) => htmlToText(String(h || ""));
@@ -104,6 +104,8 @@ for (const f of process.argv.slice(2)) {
       const raws = rawBy.get(d.ex) || [];
       const why = answerNotFromKey(d, raws.length > d.i ? raws[d.i] : "");
       if (why) problems.push(`пункт ${d.i + 1} (упр. ${d.ex}): ответ не из ключа — ${why}`);
+      const leak = optionLeak(d);
+      if (leak) problems.push(`пункт ${d.i + 1} (упр. ${d.ex}): вопрос уехал в кнопку — ${leak}`);
     }
   }
 

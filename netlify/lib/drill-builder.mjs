@@ -1102,6 +1102,23 @@ export function buildDrill(ex, i, qHtml, aHtml, meta) {
       let body = dm[2];
       const am = body.match(/^(.*?)\s*(?:→|->)\s*(.+)$/);
       if (am && am[2].includes("/")) { qHead = `${cleanHtml(dm[1])} — ${cleanHtml(am[1].trim())} → …`; body = am[2]; }
+      // Несколько тире до вариантов («Vous ne pouvez pas? - Si! Здесь si значит — да / такой / если»):
+      // вопрос — все до ПОСЛЕДНЕГО тире перед вариантами. Иначе кусок вопроса уезжал в первую кнопку
+      // («Si! Здесь si значит — да»), и ответ было видно по виду кнопки (Маргарита, 28.12).
+      if (!(am && am[2].includes("/"))) {
+        const fs = qText.indexOf(" / ");
+        const pre = fs > 0 ? qText.slice(0, fs) : "";
+        const ms = [...pre.matchAll(/\s[—–-]\s/g)];
+        const gloss = /^[а-яё]/i.test(dm[2]) && !/[а-яё]/i.test(dm[1]); // «bureau — офис — бюро / …» разбирается ниже
+        // варианты вида «cycle — цикл / cabane — хижина»: тире внутри КАЖДОГО варианта, это не вопрос
+        const rest = dm[2].split(/\s+\/\s+/).slice(1);
+        const dashedOptions = rest.length > 0 && rest.every((x) => /\s[—–-]\s/.test(x));
+        if (ms.length >= 2 && !gloss && !dashedOptions) {
+          const last = ms[ms.length - 1];
+          const headFull = pre.slice(0, last.index).trim();
+          if (headFull.length <= 140) { qHead = `${cleanHtml(headFull)} — …`; body = qText.slice(last.index + last[0].length); }
+        }
+      }
       // «bureau — офис — бюро / бюреау / бюрё»: русский перевод между словом и вариантами — в вопрос,
       // а не в первую опцию (Маргарита, 10.12)
       {

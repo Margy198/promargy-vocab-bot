@@ -6,7 +6,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildTopicDrills, htmlToText, parseKey, IRREG } from "../netlify/lib/drill-builder.mjs";
-import { answerNotFromKey, rawItems } from "./answer-check.mjs";
+import { answerNotFromKey, optionLeak, rawItems } from "./answer-check.mjs";
 const PP = new Set(Object.values(IRREG).flat());
 const ADJ = new Set(["open", "close", "clean", "clear", "free", "live", "warm", "cool", "dry", "empty", "busy", "ready", "fine", "quiet", "right", "wrong", "complete", "correct", "present", "perfect"]);
 
@@ -48,6 +48,7 @@ for (const f of files) {
   for (const d of drills) {
     const qt = strip(d.q);
     // «ответ никогда не врет»: правильный ответ состоит из слов ключа или самого пункта
+    { const leak = optionLeak(d); if (leak) A.push(`${where(d)}: вопрос уехал в кнопку — ${leak}`); }
     { const raws = rawBy.get(d.ex) || []; const why = answerNotFromKey(d, raws.length > d.i ? raws[d.i] : (topic.exercises.find((e) => e.n === d.ex) || {}).html); if (why) A.push(`${where(d)}: ответ не из ключа — ${why}`); }
     if (/ё/i.test(qt + strip(d.key))) yo.add(`${topic.level} «${topic.title}»`);
     // дубли внутри темы (разрешены только в «финальных тестах», где Марго повторяет пункты намеренно)

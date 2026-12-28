@@ -52,3 +52,18 @@ export function answerNotFromKey(d, raw) {
 }
 // исходные тексты пунктов упражнения по номеру пункта
 export function rawItems(ex) { try { return splitItems(ex.html); } catch { return []; } }
+
+// «Вопрос уехал в кнопку» (Маргарита, 28.12): пункт «Vous ne pouvez pas? - Si! Здесь si значит — да / такой / если»
+// давал кнопку «Si! Здесь si значит — да» рядом с «такой» и «если» — ответ виден по виду кнопки.
+// Признак: в одном варианте есть тире-разделитель или конец предложения посреди текста, а в остальных нет.
+export function optionLeak(d) {
+  if (!d || d.type !== "choice" || !Array.isArray(d.options) || d.options.length < 2 || d.mode === "fix") return null;
+  const txt = d.options.map((o) => String(o == null ? "" : o).replace(/<[^>]+>/g, "").trim());
+  const dash = txt.map((t) => /\s[—–-]\s/.test(t));
+  const mid = txt.map((t) => /[.!?]\s+\S/.test(t));
+  for (const marks of [dash, mid]) {
+    const n = marks.filter(Boolean).length;
+    if (n >= 1 && n < txt.length && n <= 1) return `вариант «${txt[marks.indexOf(true)].slice(0, 50)}» содержит кусок вопроса`;
+  }
+  return null;
+}
