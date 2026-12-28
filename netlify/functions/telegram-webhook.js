@@ -12882,6 +12882,112 @@ async function aiCheckTranslate(chatId, body) {
   } catch (e) { return { ok: false, error: "net" }; }
 }
 
+// ---------- Лексика внутри мини-приложения ----------
+// Тот же учет, что в чате бота (обработчик ответа в handleCallback): счетчики, серия дней, ошибки и
+// «победы», интервальные повторения, XP, квесты и достижения пишутся в ту же запись stats. Поэтому
+// прогресс общий: ответил в приложении — бот это знает, и наоборот. Меняешь правила учета
+// в handleCallback — поменяй и здесь.
+async function appVocabAnswer(chatId, identity, { en, ru, isCorrect, reversed }) {
+  const dailyGoal = dailyGoalOf(identity);
+  let summary = null;
+  const stats = await withOptimisticUpdate(statsStore(), String(chatId), emptyStats, (current) => {
+    const s = { ...current, wrong: { ...current.wrong }, daily: { ...(current.daily || {}) } };
+    const xpBefore = s.xp || 0;
+    s.answered += 1;
+    const nowMs = Date.now();
+    const today = mskNow(nowMs).date;
+    const yesterday = mskNow(nowMs - DAY_MS).date;
+    s.daily[today] = (s.daily[today] || 0) + 1;
+    const cutoff = mskNow(nowMs - 30 * DAY_MS).date;
+    for (const day of Object.keys(s.daily)) if (day < cutoff) delete s.daily[day];
+    const lines = [...advanceDayStreak(s, today, yesterday)];
+    const todayCount = s.daily[today];
+    s.recover = { ...(s.recover || {}) };
+    let defeated = null;
+    if (isCorrect) {
+      s.correct += 1;
+      s.streak += 1;
+      s.bestStreak = Math.max(s.bestStreak, s.streak);
+      if (s.wrong[en]) {
+        s.recover[en] = (s.recover[en] || 0) + 1;
+        if (s.recover[en] >= DEFEAT_STREAK) { defeated = { en, errors: s.wrong[en] }; delete s.wrong[en]; delete s.recover[en]; }
+      }
+    } else {
+      s.streak = 0;
+      s.wrong[en] = (s.wrong[en] || 0) + 1;
+      delete s.recover[en];
+    }
+    s.srs = { ...(s.srs || {}) };
+    const prevIv = s.srs[en] ? s.srs[en].iv : 0;
+    s.srs[en] = isCorrect ? { iv: srsNextInterval(prevIv), due: addDays(today, srsNextInterval(prevIv)) } : { iv: 1, due: addDays(today, 1) };
+    const keys = Object.keys(s.srs);
+    if (keys.length > 4000) for (const k of keys.slice(0, keys.length - 4000)) delete s.srs[k];
+    if (defeated) s.victories = [...(s.victories || []), { en: defeated.en, ru, errors: defeated.errors, date: today }].slice(-200);
+    let perfectWeek = false;
+    const goalReached = !!dailyGoal && todayCount === dailyGoal;
+    if (goalReached) {
+      s.goalDays = { ...(s.goalDays || {}), [today]: true };
+      for (const k of Object.keys(s.goalDays)) if (daysBetweenDates(k, today) > 14) delete s.goalDays[k];
+      perfectWeek = [0, 1, 2, 3, 4, 5, 6].every((i) => s.goalDays[addDays(today, -i)]);
+    }
+    const levelBefore = levelOf(s.xp || 0).idx;
+    addXp(s, isCorrect ? XP.correct : XP.wrong, today);
+    if (goalReached) addXp(s, XP.goal, today);
+    if (defeated) addXp(s, XP.defeat, today);
+    lines.push(...advanceQuests(s, today, { answers: 1, correct: isCorrect ? 1 : 0, row: s.streak, blitz: 0, defeat: defeated ? 1 : 0, grammar: 0, irregular: 0, swap: reversed ? 1 : 0 }));
+    const levelAfter = levelOf(s.xp);
+    if (levelAfter.idx > levelBefore) lines.push(`⬆️ Новый уровень ${levelAfter.number}: ${levelAfter.name}!`);
+    lines.push(...checkAchievements(s, { defeated, folderDone: false, blitzPerfect: false, perfectWeek }, today).map(achievementLine));
+    if (goalReached) lines.unshift(`🎉 Цель на сегодня выполнена: ${todayCount}/${dailyGoal}!`);
+    if (defeated) lines.unshift(`🏆 «${defeated.en}» побеждено: ${DEFEAT_STREAK} раза подряд верно`);
+    summary = { ok: isCorrect, xpGained: (s.xp || 0) - xpBefore, xp: s.xp || 0, streak: s.streak, dayStreak: s.dayStreak || 0, today: todayCount, dailyGoal: dailyGoal || 0, lines: lines.map((l) => String(l).replace(/[*_`]/g, "")) };
+    return s;
+  });
+  return { stats, summary };
+}
+
+// Один запрос на ответ: засчитывает ответ на прошлый вопрос (если он есть) и сразу отдает следующий.
+// Какие слова уже показаны в этом круге (seen) и последние показанные (tail), помнит само приложение
+// и присылает обратно, как бот хранит их в pending.
+async function appVocabQuiz(chatId, identity, body) {
+  const topicRaw = body.topic == null ? null : String(body.topic);
+  const topic = !topicRaw || topicRaw === "*" ? null : topicRaw;
+  const direction = vocabDirectionOf(identity);
+  const reversed = direction === VOCAB_DIRECTION_RU_EN;
+  const fullVocab = await getVocab(chatId);
+  let result = null;
+  let stats = null;
+  let lastEn = null;
+  const a = body.answer && typeof body.answer === "object" ? body.answer : null;
+  if (a && a.en) {
+    const word = fullVocab.find((w) => w.en === String(a.en));
+    if (word) {
+      lastEn = word.en;
+      // верность проверяем на сервере: приложение присылает выбранный вариант, а не «верно / неверно»
+      const pick = String(a.pick == null ? "" : a.pick);
+      const r = await appVocabAnswer(chatId, identity, { en: word.en, ru: word.ru, isCorrect: pick === word.ru || pick === word.en, reversed });
+      stats = r.stats;
+      result = { ...r.summary, en: word.en, ru: word.ru };
+    }
+  }
+  if (body.stop) return { ok: true, result };
+  if (!stats) stats = await getStats(chatId);
+  const vocab = filterByTopic(fullVocab, topic);
+  if (!vocab.length) return { ok: true, empty: true, result };
+  const seen = Array.isArray(body.seen) ? body.seen.map(String).slice(-6000) : [];
+  const tail = Array.isArray(body.tail) ? body.tail.map(String).slice(-RECENT_HISTORY_SIZE) : [];
+  const picked = buildQuestion(vocab, stats.wrong || {}, "", lastEn, seen, tail, direction, stats.srs, fullVocab);
+  return {
+    ok: true,
+    result,
+    q: { en: picked.correct.en, ru: picked.correct.ru, prompt: reversed ? picked.correct.ru : picked.correct.en, options: picked.keyboard.map((row) => row[0].text), correct: picked.correctPos, reversed, resetCycle: !!picked.resetCycle },
+    seen: picked.newSeenEn,
+    tail: picked.newTail,
+    total: vocab.length,
+    label: topic ? topicLabel(topic) : "Все слова",
+  };
+}
+
 async function handleAppApi(body) {
   const user = verifyInitData(body.initData) || verifyAppToken(body.appToken);
   if (!user || !user.id) return appJson({ ok: false, error: "auth" }, 401);
@@ -12911,6 +13017,8 @@ async function handleAppApi(body) {
       }
       case "vocab":
         return appJson({ ok: true, ...(await appVocabPayload(chatId)) });
+      case "vocabQuiz":
+        return appJson(await appVocabQuiz(chatId, identity, body));
       case "addWords": {
         const { topic, pairs, badLines } = await parseWordsWithTopic(chatId, String(body.text || ""), body.topic ? String(body.topic) : null);
         if (!pairs.length) return appJson({ ok: false, error: "no_pairs", badLines });
