@@ -1655,6 +1655,25 @@ export function splitNumberedBlanks(html, answers) {
 }
 
 // Все задания темы
+// Слова для сверки «правило упражнения относится к этому пункту».
+const RULE_STOP = new Set("это этот эта эти как что или для при без под над его она они оно мы вы ты так уже еще там тут где когда чтобы тоже также есть быть был была было были нет вот все всё всех один одна одно the and for".split(" "));
+function ruleWords(text) {
+  const out = new Set();
+  for (const w of String(text || "").toLowerCase().replace(/\u0451/g, "е").split(/[^a-zа-яàâäçéèêëîïôöùûüœæ]+/i)) {
+    if (!w || RULE_STOP.has(w)) continue;
+    if (/[а-я]/.test(w) ? w.length >= 3 : w.length >= 2) out.add(w);
+  }
+  return out;
+}
+function ruleTokens(rule) { return ruleWords(rule); }
+function drillTokens(d) {
+  const ans = [d.answer, ...(d.accept || []), ...(Array.isArray(d.options) ? d.options : []), ...(d.tiles || [])].map((x) => htmlToText(x)).join(" ");
+  // Варианты по-русски — вопрос про перевод или значение: правило относится к пункту, только если
+  // называет сам ответ. Варианты на изучаемом языке — правило может опираться на слова вопроса (ne … pas).
+  const latinAnswer = /[a-zàâäçéèêëîïôöùûüœæ]/i.test(ans) || !ans.trim();
+  return ruleWords(ans + (latinAnswer ? " " + htmlToText(d.q) : ""));
+}
+
 export function buildTopicDrills(topic) {
   setHardTraps(levelIsHard(topic));
   const drills = []; const leads = {};
@@ -1694,10 +1713,19 @@ export function buildTopicDrills(topic) {
         const t = translationDrill(d, as[i]);
         if (t) { drills.push(t); stats.items++; stats.type++; stats.translation = (stats.translation || 0) + 1; continue; }
       }
-      for (const x of Array.isArray(dd) ? dd : [dd]) {
-        if (meta.exRule && !x.note) x.note = meta.exRule; // пояснение по теме упражнения — когда у пункта нет своего
-        drills.push(x); stats.items++; stats[x.type]++;
-      }
+      for (const x of Array.isArray(dd) ? dd : [dd]) { drills.push(x); stats.items++; stats[x.type]++; }
+    }
+    // «Правило: …» над упражнением — не пояснение к каждому пункту (Маргарита, 28.12: после ответа нужно
+    // описание ответа ЭТОГО пункта, а не одна фраза на все). Свое пояснение пункта (note) берется из ключа.
+    // Правило упражнения кладем отдельно (rule) и только тем пунктам, к которым оно относится; приложение
+    // показывает его после неверного ответа, если у пункта нет своего пояснения.
+    if (exRule) {
+      const mine = drills.slice(start);
+      const rt = ruleTokens(exRule);
+      const hit = (x) => { for (const w of drillTokens(x)) if (rt.has(w)) return true; return false; };
+      const sig = (x) => (x.type === "choice" && Array.isArray(x.options) ? x.options.map((o) => htmlToText(o).toLowerCase().trim()).sort().join("|") : "");
+      const related = new Set(mine.filter(hit).map(sig).filter(Boolean));
+      for (const x of mine) if (hit(x) || (sig(x) && related.has(sig(x)))) x.rule = exRule;
     }
     // Короткий ответ, который иначе пришлось бы печатать (транскрипция «при», буква «к», слово): варианты — ответы
     // соседних пунктов того же упражнения. Маргарита: в каждом задании должен быть выбор кнопками.

@@ -1691,10 +1691,11 @@
     if (state.topicProgress) state.topicProgress.status = "done"; else state.topicProgress = { status: "done" };
     cacheSet("course", c);
   }
-  async function markDone(id) {
+  async function markDone(id, home) {
+    const back = () => (home ? go("home") : go("topic", { id }));
     const r = await api("courseSet", { id, status: "done" });
-    if (r && !r.ok && r.queued) { markLocalDone(id); haptic("medium"); toast("Тема пройдена ✓ Отправлю, когда появится интернет"); go("topic", { id }); return; }
-    if (r && r.ok) { state.course = r; cacheSet("course", r); haptic("medium"); const hwDone = (r.homeworkDone && r.homeworkDone.length) || (state.course.homework && state.course.homework.items.some((h) => h.topicId === id && h.status === "done" && h.doneAt && Date.now() - Date.parse(h.doneAt) < 60000)); toast(hwDone ? `Домашка сдана! ${r.awardedXp ? `+${r.awardedXp} XP ` : ""}🎉` : r.awardedXp ? `Тема пройдена! +${r.awardedXp} XP 🎉` : "Тема пройдена ✓"); if (state.me) state.me.xp += r.awardedXp || 0; go("topic", { id }); }
+    if (r && !r.ok && r.queued) { markLocalDone(id); haptic("medium"); toast("Тема пройдена ✓ Отправлю, когда появится интернет"); back(); return; }
+    if (r && r.ok) { state.course = r; cacheSet("course", r); haptic("medium"); const hwDone = (r.homeworkDone && r.homeworkDone.length) || (state.course.homework && state.course.homework.items.some((h) => h.topicId === id && h.status === "done" && h.doneAt && Date.now() - Date.parse(h.doneAt) < 60000)); toast(hwDone ? `Домашка сдана! ${r.awardedXp ? `+${r.awardedXp} XP ` : ""}🎉` : r.awardedXp ? `Тема пройдена! +${r.awardedXp} XP 🎉` : "Тема пройдена ✓"); if (state.me) state.me.xp += r.awardedXp || 0; back(); }
   }
   function openLesson(i) {
     const t = state.topic; const lessons = lessonsOf(t); const l = lessons[i]; if (!l) return;
@@ -1800,6 +1801,9 @@
       const doc = new DOMParser().parseFromString(`<div>${first.html}</div>`, "text/html"); const p0 = doc.body.firstChild.querySelector("p, li"); best = first; bestBlock = p0 ? { text: p0.textContent, html: p0.outerHTML } : null;
     }
     if (!bestBlock) return "";
+    // страница ученика: блок теории годится, только если в нем есть слово из самого ответа или подсказки;
+    // совпадение по названию упражнения («des» из «café des langues») давало один и тот же абзац на все пункты
+    if (t.source === "notion-student" && bestScore > 0) { const bt = bestBlock.text.toLowerCase(); if (!kws.some(([w, wt]) => wt >= 2 && bt.includes(w))) return ""; }
     const lessons = lessonsOf(t); const li = best.kind === "theory" ? lessons.findIndex((l) => l.kind === "theory" && l.idx === best.idx) : lessons.findIndex((l) => l.kind === best.kind);
     // соседний блок после найденного (пример к правилу), если короткий
     return `<div style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--chip-bg)"><div style="font-size:13px;font-weight:600;color:var(--text-2);margin-bottom:4px">📏 Правило · ${esc(best.title || "теория")}</div><div class="content" style="font-size:14px">${bestBlock.html.replace(/^<(li|tr)>/, "<div>").replace(/<\/(li|tr)>$/, "</div>")}</div>${li >= 0 ? `<a href="#" class="ex-theory" data-i="${li}" style="color:var(--accent);font-size:13px">Открыть теорию полностью →</a>` : ""}</div>`;
@@ -2003,8 +2007,10 @@
     // длинный вопрос — шрифт меньше, чтобы все помещалось на экране
     const qLen = (String(d.q).replace(/<[^>]+>/g, "") || "").length;
     const head = `<div class="card ex"><div class="muted" style="margin-bottom:6px">${esc(counter)}${/^Задание /.test(counter) ? "" : ` · ${esc(taskLine)}`}</div>${lead ? `<div class="content" style="font-size:14px;color:var(--text-2);margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--line)">${lead}</div>` : ""}<div class="content" style="font-size:${qLen > 120 ? 15 : qLen > 70 ? 16 : 18}px">${d.q}</div>${d.tr ? `<div class="muted" style="margin-top:4px;font-size:14px">${esc(d.tr)}</div>` : ""}${d.rd ? `<div class="muted" style="margin-top:2px;font-size:14px">🔊 ${esc(d.rd)}</div>` : ""}</div>`;
-    const explain = () => { if (d.note) return ""; try { return deJargon(explainHtml(e, { q: d.q, a: d.key }, lead)); } catch (err) { return ""; } };
+    const explain = () => { if (d.note || d.rule) return ""; try { return deJargon(explainHtml(e, { q: d.q, a: d.key }, lead)); } catch (err) { return ""; } };
     const note = d.note ? `<div class="muted" style="margin-top:6px;font-size:14px">💡 ${esc(deJargon(d.note))}</div>` : "";
+    // правило упражнения — только после неверного ответа и только если у пункта нет своего пояснения
+    const ruleNote = !d.note && d.rule ? `<div class="muted" style="margin-top:6px;font-size:14px">📏 ${esc(deJargon(d.rule))}</div>` : "";
     // режим «вспоминаю сама» и задания без вариантов
     if (recall && st.result === null) {
       // открытое задание (о себе, творческое): ответ у каждого свой — показываем пример Марго
@@ -2071,7 +2077,7 @@
       }
       fb = `<div class="card" style="margin-top:14px;background:${ok ? "var(--ok-bg)" : soft ? "var(--soft)" : "var(--bad-bg)"}"><div style="font-size:15px;font-weight:500;${ok ? "color:var(--ok-fg)" : soft ? "" : "color:var(--bad-fg)"}">${ok ? "Верно!" : soft ? (st.typed.trim() ? "Сравни с ключом" : "Вариант из ключа") : own ? "Сверь с ключом" : "Не совсем"}</div>
         ${!ok || d.type === "build" || (d.type === "type" && d.full) ? `<div style="margin-top:6px;font-size:16px">${soft ? "" : "Правильно: "}<b>${esc(drillCorrectText(d))}</b></div>` : ""}${d.wrongFull ? `<div class="muted" style="margin-top:4px;font-size:14px">✗ а не: ${esc(d.wrongFull)}</div>` : ""}${d.rdA ? `<div class="muted" style="margin-top:4px;font-size:14px">🔊 ${esc(d.rdA)}</div>` : ""}
-        ${d.type === "type" && d.full && !ok ? `<div class="muted" style="margin-top:4px;font-size:14px">В пропуск: ${esc(d.accept.join(" / "))}</div>` : ""}${(d.mode === "translate" || (fixTyped && !ok)) && st.typed && st.typed.trim() ? `<div class="muted" style="margin-top:4px;font-size:14px">${tv("Твой", "Ваш")} ответ: ${esc(st.typed.trim())}</div>` : ""}${ai}${note}</div>${ok || soft ? "" : explain()}
+        ${d.type === "type" && d.full && !ok ? `<div class="muted" style="margin-top:4px;font-size:14px">В пропуск: ${esc(d.accept.join(" / "))}</div>` : ""}${(d.mode === "translate" || (fixTyped && !ok)) && st.typed && st.typed.trim() ? `<div class="muted" style="margin-top:4px;font-size:14px">${tv("Твой", "Ваш")} ответ: ${esc(st.typed.trim())}</div>` : ""}${ai}${note}${ok ? "" : ruleNote}</div>${ok || soft ? "" : explain()}
         <div class="navbtns">${own ? `<button class="btn" id="dr-own">У меня то же самое ✓</button>` : ""}${!ok ? `<button class="btn" id="dr-note">📝 В заметки</button>` : ""}<button class="btn primary" id="dr-next">Дальше</button></div>`;
     }
     return head + body + fb;
@@ -2126,7 +2132,7 @@
     const own = root.querySelector("#dr-own"); if (own) own.addEventListener("click", () => { haptic("medium"); onDone(true); });
     root.querySelectorAll(".ex-theory").forEach((a) => a.addEventListener("click", (ev) => { ev.preventDefault(); st.returnTo = { ...st }; openLesson(Number(a.dataset.i)); }));
     const sn = root.querySelector("#dr-note"); if (sn) sn.addEventListener("click", async () => {
-      haptic(); const t = state.topic; const text = `${strip(d.q)}\n✅ ${strip(drillCorrectText(d))}${d.note ? `\n💡 ${d.note}` : ""}`;
+      haptic(); const t = state.topic; const text = `${strip(d.q)}\n✅ ${strip(drillCorrectText(d))}${d.note || d.rule ? `\n💡 ${d.note || d.rule}` : ""}`;
       const r = await api("noteAdd", { topicId: t && t.id !== "mistakes" ? t.id : undefined, text }); if (r && r.ok) { state.notes = null; toast("Сохранено в заметки"); sn.disabled = true; } else toast("Не удалось сохранить");
     });
     const nx = root.querySelector("#dr-next"); if (nx) { nx.addEventListener("click", () => { haptic(); onDone(d.type === "type" && d.mode === "translate" && st.typed.trim() ? true : !!st.result); }); setTimeout(() => { try { nx.scrollIntoView({ block: "end", behavior: "smooth" }); } catch (err) {} }, 60); }
@@ -2312,10 +2318,14 @@
     if (!e) { // всё пройдено
       const res = t.exercises.map((x) => lsGet(exKey(t.id, x.n), null)).filter(Boolean);
       const okSum = res.reduce((a, r) => a + r.ok, 0), totSum = res.reduce((a, r) => a + r.total, 0);
+      const nextL = lessons[i + 1] || null; const tm = (findTopicMeta(t.id) || {}).meta; const topicDone = !!(tm && tm.status === "done") || !!(state.topicProgress && state.topicProgress.status === "done");
       root.innerHTML = `${hdr}<div class="card cream" style="text-align:center"><div class="big">🎉</div><div style="font-size:17px;margin-top:8px">Упражнения пройдены</div><div class="muted" style="margin-top:6px">${totSum ? `верно ${okSum} из ${totSum} по заданиям с самопроверкой` : ""}</div></div>
-        <div class="navbtns"><button class="btn" id="ex-again">Ещё раз</button><button class="btn primary" id="l-next">К самопроверке</button></div>`;
+        <div class="navbtns"><button class="btn" id="ex-again">Ещё раз</button>${nextL ? `<button class="btn primary" id="l-next">${nextL.kind === "selfcheck" ? "К самопроверке" : "Далее"}</button>` : topicDone ? `<button class="btn primary" id="ex-home">На главную</button>` : `<button class="btn primary" id="ex-done">Отметить пройденным ✓</button>`}</div>`;
       $("#ex-again").addEventListener("click", () => { st.ex = 0; st.item = 0; st.shown = false; st.score = 0; renderStudy(); });
-      $("#l-next").addEventListener("click", () => openLesson(i + 1));
+      const nb = $("#l-next"); if (nb) nb.addEventListener("click", () => openLesson(i + 1));
+      // последний шаг темы (самопроверки на странице нет): отмечаем тему пройденной и возвращаем на главный экран
+      const db = $("#ex-done"); if (db) db.addEventListener("click", () => { db.disabled = true; markDone(t.id, true); });
+      const hb = $("#ex-home"); if (hb) hb.addEventListener("click", () => { haptic(); go("home"); });
       return;
     }
     const p = exItems(e);
