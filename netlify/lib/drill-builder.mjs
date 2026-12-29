@@ -1691,6 +1691,51 @@ function drillTokens(d) {
   return ruleWords(ans + (latinAnswer ? " " + htmlToText(d.q) : ""));
 }
 
+// Словарик страницы (Маргарита, 29.12: «почему нет перевода»). Перевод слова, данный на странице один раз
+// («faux (неверно) — фо / фокс»), показывается у каждого пункта страницы, где это слово встречается:
+// «Конечная x в faux — …» получает строку «faux — неверно». Не подставляется туда, где перевод и есть ответ
+// (задание на перевод, либо слово перевода стоит среди вариантов или в ответе) — иначе ответ был бы виден.
+const GL_LAT = "a-zà-ÿœ'’-";
+// Страница французская (не английская): по надстрочным знакам и служебным словам в заданиях.
+export function isFrenchDrills(drills) {
+  const fr = /[àâçéèêëîïôùûœ]|(^|[^a-z])(je|j'|tu|nous|vous|ils|elles|c'est|n'est|est-ce|être|avoir|très|les|une|des|du|aux)(?![a-z])/i;
+  const txt = (d) => htmlToText([d.q, ...(d.options || []), d.answer || ""].map((x) => String(x || "")).join(" "));
+  const n = (drills || []).filter((d) => fr.test(txt(d))).length;
+  return n >= 3 && n >= (drills || []).length * 0.1;
+}
+function applyPageGlossary(drills) {
+  if (!isFrenchDrills(drills)) return; // английским страницам перевод слов не подставляем: правило Маргариты про французский
+  // «(два.)» в конце пункта — перевод слова, точка там служебная (без нее однословный перевод не распознается)
+  for (const d of drills) if (d.tr && /^[а-яё]/.test(d.tr) && /\.$/.test(d.tr) && d.tr.split(/\s+/).length <= 4) d.tr = d.tr.replace(/\.$/, "");
+  const norm = (h) => htmlToText(String(h || "")).replace(/…/g, " ").replace(/’/g, "'").replace(/\s+/g, " ").trim();
+  const gl = new Map();
+  for (const d of drills) {
+    const t = String(d.tr || "").trim(); if (!t) continue;
+    const head = norm(d.q).replace(/\s*[—–-]\s*$/, "").replace(/\s+(читается|произносится|пишется)$/i, "").trim().toLowerCase();
+    if (!head || /[а-яё]/i.test(head) || !/[a-zà-ÿœ]{2}/i.test(head) || head.split(" ").length > 4 || head.length > 40) continue; // только слово или короткое сочетание
+    if (/[!?]$/.test(t) || t.split(/\s+/).length > 6) continue; // это перевод целого предложения, не слова
+    if (!gl.has(head)) gl.set(head, t.replace(/\.\s*$/, ""));
+  }
+  if (!gl.size) return;
+  const keys = [...gl.keys()].sort((x, y) => y.length - x.length);
+  for (const d of drills) {
+    if (d.tr || d.type === "pick") continue;
+    const q = norm(d.q); if (!/[a-zà-ÿœ]{2}/i.test(q)) continue;
+    if (/перев[оеё]д|перевед|значит|означает/i.test(q + " " + htmlToText(String(d.task || "")))) continue;
+    const pool = norm([...(d.options || []), d.answer || "", ...(d.accept || [])].join(" | ")).toLowerCase().replace(/ё/g, "е");
+    let rest = " " + q.toLowerCase() + " "; const found = [];
+    for (const k of keys) {
+      const re = new RegExp(`(^|[^${GL_LAT}])${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![${GL_LAT}])`, "i");
+      if (!re.test(rest)) continue;
+      rest = rest.replace(re, "$1 ");
+      const t = gl.get(k);
+      const leak = t.toLowerCase().replace(/ё/g, "е").split(/[^а-я]+/).filter((w) => w.length >= 3).some((w) => pool.includes(w.slice(0, 5)));
+      if (!leak) found.push(`${k} — ${t}`);
+    }
+    if (found.length) { d.tr = found.slice(0, 3).join("; "); d.trAuto = true; }
+  }
+}
+
 export function buildTopicDrills(topic) {
   setHardTraps(levelIsHard(topic));
   const drills = []; const leads = {};
@@ -1838,5 +1883,6 @@ export function buildTopicDrills(topic) {
       idx.forEach((pos, j) => { drills[pos] = items[order[j]]; });
     }
   }
+  if (topic.source === "notion-student") applyPageGlossary(drills);
   return { drills, leads, stats };
 }

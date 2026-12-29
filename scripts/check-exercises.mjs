@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { normalizeHomework } from "../netlify/lib/homework-normalizer.mjs";
 import { buildTopic } from "../netlify/lib/course-builder.mjs";
 import { buildTopicDrills, htmlToText } from "../netlify/lib/drill-builder.mjs";
-import { answerNotFromKey, optionLeak, rawItems } from "./answer-check.mjs";
+import { answerNotFromKey, optionLeak, rawItems, missingTranslation, isFrenchPage, answerInQuestion } from "./answer-check.mjs";
 
 let bad = 0;
 const strip = (h) => htmlToText(String(h || ""));
@@ -107,6 +107,16 @@ for (const f of process.argv.slice(2)) {
       const leak = optionLeak(d);
       if (leak) problems.push(`пункт ${d.i + 1} (упр. ${d.ex}): вопрос уехал в кнопку — ${leak}`);
     }
+  }
+
+  // 9а. Перевод у каждого слова и предложения на изучаемом языке (Маргарита, 29.12: «почему нет перевода»)
+  {
+    const french = isFrenchPage(drills);
+    const hard = [], soft = [];
+    for (const d of drills) { const m = missingTranslation(d, french); if (m) (m === "hard" ? hard : soft).push(`${d.i + 1} (упр. ${d.ex}) «${strip(d.q).slice(0, 40)}»`); }
+    if (hard.length) problems.push(`нет перевода: ${hard.length} пункт(ов) — ${hard.slice(0, 4).join("; ")}${hard.length > 4 ? "; …" : ""}. Допиши перевод в пункт: «faux (неверно) — фо / фокс» или в конец пункта «… (Он живет в Париже.)»; достаточно дать перевод слова один раз на странице`);
+    if (soft.length) warn.push(`возможно, нет перевода: ${soft.length} пункт(ов) — ${soft.slice(0, 4).join("; ")}${soft.length > 4 ? "; …" : ""}. Если ответ пункта не перевод, допиши перевод слова; если перевод выдал бы ответ — поставь его в пояснение ключа`);
+    for (const d of drills) { const a = answerInQuestion(d); if (a) warn.push(`пункт ${d.i + 1} (упр. ${d.ex}): возможно, ответ виден в вопросе — ${a}`); }
   }
 
   // 10. Качество страницы (правила 20.12): это не поломки, а то, что делает задания слишком легкими
