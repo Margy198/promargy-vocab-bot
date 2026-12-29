@@ -1,0 +1,83 @@
+// Запуск приложения в рабочем режиме (как внутри Telegram, не демо): первый вход и вход из сохраненной копии,
+// сбои первого запроса к боту (502, обрыв связи, молчание), отказ во входе, испорченная копия.
+// Пустого экрана быть не должно ни в одном случае: либо приложение, либо сообщение с кнопкой повтора.
+// Ответы бота подменяются демо-данными самого приложения; к настоящему боту тест не обращается.
+// UX_FIXTURES=<папка> node scripts/uxtest/server.mjs <порт> &   затем   node scripts/uxtest/start.mjs <порт>   (идет около минуты)
+import { createRequire } from "node:module"; import { mine } from "./server.mjs";
+const PORT = Number(process.argv[2] || 8787);
+const { chromium } = createRequire(import.meta.url)("/opt/npm-tools/node_modules/playwright");
+const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+const mk = async (w = 390, h = 700) => browser.newContext({ viewport: { width: w, height: h }, isMobile: true, hasTouch: true, locale: "ru-RU" });
+const TG = `const noop = () => {}; const btn = { show: noop, hide: noop, onClick: noop, offClick: noop, setText: noop, enable: noop, disable: noop, isVisible: false };
+  window.Telegram = { WebApp: new Proxy({ initData: "query_id=x&user=%7B%22id%22%3A100000001%7D&hash=abc", initDataUnsafe: { user: { id: 100000001, first_name: "Test" } }, version: "8.0", platform: "ios", colorScheme: "light", themeParams: {}, viewportHeight: 700, viewportStableHeight: 700, isExpanded: true, BackButton: btn, MainButton: btn, SettingsButton: btn, HapticFeedback: { impactOccurred: noop, notificationOccurred: noop, selectionChanged: noop }, CloudStorage: { getItem: (k, cb) => cb && cb(null, ""), setItem: (k, v, cb) => cb && cb(null, true) } }, { get: (t, k) => (k in t ? t[k] : noop) }) };`;
+const c1 = await mk(); const p1 = await c1.newPage(); await p1.addInitScript("window.__demoMine = " + JSON.stringify(mine()) + ";"); await p1.goto(`http://localhost:${PORT}/app/`); await p1.waitForTimeout(900);
+const grab = async (a, e = {}) => p1.evaluate(async ([a, e]) => { try { return await window.__dbg.demo(a, e); } catch (x) { return { ok: false, error: String(x) }; } }, [a, e]);
+const course = await grab("course"); const me = await grab("me"); const vocab = await grab("vocab"); const options = await grab("options"); await c1.close();
+let fails = 0; const check = (name, cond, extra = "") => { if (!cond) fails++; console.log(`   ${cond ? "✅" : "❌"} ${name}${extra ? " — " + extra : ""}`); };
+const open = async (o) => {
+  const ctx = await mk(o.w, o.h); const page = await ctx.newPage(); const errs = []; const calls = [];
+  page.on("pageerror", (e) => errs.push(e.message.slice(0, 160)));
+  await page.route("**/telegram-webhook", async (route) => { let b = {}; try { b = JSON.parse(route.request().postData() || "{}"); } catch (e) {} calls.push(b.action);
+    if (b.action === "me") { const n = calls.filter((x) => x === "me").length; const m = o.me ? o.me(n) : null; if (m) { if (m.hang) return; if (m.abort) return route.abort(); if (m.delay) await new Promise((r) => setTimeout(r, m.delay)); if (m.json) return route.fulfill({ status: m.status || 200, contentType: "application/json", body: JSON.stringify(m.json) }); if (m.status) return route.fulfill({ status: m.status, contentType: "text/html", body: "<html><head><title>502</title></head><body><h1>Bad Gateway</h1><script>alert(1)</scr" + "ipt></body></html>" }); } }
+    const r = b.action === "me" ? me : b.action === "course" ? course : b.action === "vocab" ? vocab : b.action === "options" ? options : { ok: true };
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(r) }); });
+  await page.addInitScript(`try { if (!sessionStorage.getItem("__once")) { sessionStorage.setItem("__once", "1"); ${o.ls || ""} } } catch (e) {}\n` + TG);
+  await page.goto(`http://localhost:${PORT}/app/`);
+  const st = async () => page.evaluate(() => { const a = document.querySelector(".page.active"); const tab = document.querySelector(".tab.active"); const sp = document.querySelector("#splash"); const h = document.querySelector("#splash-hint"); const b = a && a.querySelector("#start-retry, #blank-reload"); const tb = document.querySelector("#tabbar").getBoundingClientRect(); return { splash: /hide/.test(sp.className) ? "убрана" : "висит", hint: h ? h.textContent : "", tab: tab ? tab.textContent.trim() : "-", page: a ? a.id : "-", text: a ? a.innerText.replace(/\n+/g, " | ").slice(0, 230) : "", btn: b ? b.textContent : "", btnAboveMenu: b ? b.getBoundingClientRect().bottom <= tb.top : null, toast: (document.querySelector(".toast") || {}).textContent || "" }; });
+  return { ctx, page, errs, calls, st };
+};
+const J = (x) => JSON.stringify(x);
+
+console.log("1. Первый вход, бот отвечает 502 все время (то, что было у Маргариты)");
+{ const t = await open({ me: () => ({ status: 502 }) }); await t.page.waitForTimeout(1200); let s = await t.st(); console.log("   через 1 с:", J({ splash: s.splash, hint: s.hint }));
+  check("во время повторов заставка на месте и пишет, что идет попытка", s.splash === "висит" && /попытка 2 из 3/.test(s.hint));
+  await t.page.waitForTimeout(6000); s = await t.st(); console.log("   итог:", J(s));
+  check("экран не пустой: сообщение на открытой вкладке «Учеба»", s.page === "page-study" && /Бот не ответил с трех попыток/.test(s.text));
+  check("кнопка «Попробовать еще раз» есть и не под меню", s.btn === "Попробовать еще раз" && s.btnAboveMenu === true);
+  check("разметка страницы ошибки хостинга не попала на экран как код", !/<h1>|alert\(1\)/.test(s.text) && /http_502/.test(s.text), s.text.slice(60, 170));
+  check("запросов me ровно три", t.calls.filter((x) => x === "me").length === 3, t.calls.join(","));
+  await t.page.click('.tab[data-page="progress"]'); await t.page.waitForTimeout(300); s = await t.st(); check("на вкладке «Прогресс» то же сообщение, не пустота", s.page === "page-progress" && /Бот не ответил/.test(s.text) && s.btn === "Попробовать еще раз");
+  await t.page.click('.tab[data-page="vocab"]'); await t.page.waitForTimeout(300); s = await t.st(); check("на вкладке «Лексика» то же сообщение", /Бот не ответил/.test(s.text));
+  check("ошибок скрипта нет", t.errs.length === 0, J(t.errs)); await t.ctx.close(); }
+
+console.log("2. Первый вход, первая попытка 502, вторая проходит (функция проснулась)");
+{ const t = await open({ me: (n) => (n === 1 ? { status: 502 } : null) }); await t.page.waitForTimeout(4500); const s = await t.st(); console.log("   итог:", J({ splash: s.splash, tab: s.tab, text: s.text.slice(0, 70) }));
+  check("приложение открылось само, без сообщения об ошибке", s.splash === "убрана" && s.page === "page-study" && !/Бот не ответил|пошло не так/.test(s.text) && s.text.length > 40);
+  check("ошибок скрипта нет", t.errs.length === 0, J(t.errs)); await t.ctx.close(); }
+
+console.log("3. Первый вход, сбой, потом кнопка «Попробовать еще раз» при ожившем боте");
+{ let alive = false; const t = await open({ me: () => (alive ? null : { abort: true }) }); await t.page.waitForTimeout(6500); let s = await t.st(); console.log("   до:", J({ text: s.text.slice(0, 120), btn: s.btn }));
+  check("нет связи: сообщение и кнопка", /Бот не ответил/.test(s.text) && /network/.test(s.text) && s.btn === "Попробовать еще раз");
+  await t.page.click('.tab[data-page="progress"]'); await t.page.waitForTimeout(200); alive = true; await t.page.click("#page-progress #start-retry"); await t.page.waitForTimeout(2500); s = await t.st(); console.log("   после:", J({ tab: s.tab, page: s.page, text: s.text.slice(0, 60) }));
+  check("после кнопки открылась та вкладка, где ее нажали, с данными", s.page === "page-progress" && s.tab === "Прогресс" && /Привет/.test(s.text));
+  await t.page.click('.tab[data-page="study"]'); await t.page.waitForTimeout(1500); s = await t.st(); check("«Учеба» после этого рисуется (не осталось сообщения об ошибке)", !/Бот не ответил/.test(s.text) && s.text.length > 40, s.text.slice(0, 50));
+  await t.page.click('.tab[data-page="vocab"]'); await t.page.waitForTimeout(1200); s = await t.st(); check("«Лексика» рисуется", !/Бот не ответил/.test(s.text) && /Лексика|Тренировка слов/.test(s.text), s.text.slice(0, 60));
+  check("ошибок скрипта нет", t.errs.length === 0, J(t.errs)); await t.ctx.close(); }
+
+console.log("4. Обычный первый вход и повторный вход из сохраненной копии");
+{ const t = await open({}); await t.page.waitForTimeout(2200); let s = await t.st(); check("первый вход: главный экран", s.splash === "убрана" && s.tab === "Учёба" && s.text.length > 40 && !s.hint, s.text.slice(0, 40));
+  t.calls.length = 0; await t.page.reload(); await t.page.waitForTimeout(2200); s = await t.st(); check("повторный вход: главный экран", s.splash === "убрана" && s.text.length > 40, t.calls.join(","));
+  check("ошибок скрипта нет", t.errs.length === 0, J(t.errs)); await t.ctx.close(); }
+
+console.log("5. Есть сохраненная копия, бот отвечает 502");
+{ let bad = false; const t = await open({ me: () => (bad ? { status: 502 } : null) }); await t.page.waitForTimeout(2000); bad = true; await t.page.reload(); await t.page.waitForTimeout(900); let s = await t.st();
+  check("приложение сразу открыто из копии", s.splash === "убрана" && s.text.length > 40 && !/Бот не ответил/.test(s.text));
+  await t.page.waitForTimeout(6500); s = await t.st(); console.log("   итог:", J({ toast: s.toast, text: s.text.slice(0, 50) })); check("после трех попыток — подсказка «работаем из сохраненной копии», экран на месте", /сохраненной копии/.test(s.toast) && s.text.length > 40);
+  check("ошибок скрипта нет", t.errs.length === 0, J(t.errs)); await t.ctx.close(); }
+
+console.log("6. Есть сохраненная копия, бот отвечает «нет доступа» / «не подтвержден вход»");
+for (const err of ["no_access", "auth"]) { let bad = false; const t = await open({ me: () => (bad ? { json: { ok: false, error: err }, status: err === "auth" ? 401 : 403 } : null) }); await t.page.waitForTimeout(2000); bad = true; await t.page.reload(); await t.page.waitForTimeout(2000); let s = await t.st(); console.log(`   ${err}:`, J({ tab: s.tab, text: s.text.slice(0, 90) }));
+  check(`${err}: сообщение на открытой вкладке`, (err === "auth" ? /Не удалось подтвердить/ : /нет доступа/).test(s.text) && s.btn === "Попробовать еще раз");
+  await t.page.click('.tab[data-page="blitz"]'); await t.page.waitForTimeout(300); s = await t.st(); check(`${err}: на другой вкладке тоже сообщение, а не чужие сохраненные данные`, (err === "auth" ? /Не удалось подтвердить/ : /нет доступа/).test(s.text));
+  check("ошибок скрипта нет", t.errs.length === 0, J(t.errs)); await t.ctx.close(); }
+
+console.log("7. Сохраненная копия испорчена (раньше — вечная заставка)");
+{ const t = await open({ ls: `localStorage.setItem("cache:100000001:me", JSON.stringify({ at: Date.now(), v: { ok: true } }));` }); await t.page.waitForTimeout(2500); const s = await t.st(); console.log("   итог:", J({ splash: s.splash, text: s.text.slice(0, 50), errs: t.errs }));
+  check("приложение выбросило копию и открылось обычным путем", s.splash === "убрана" && s.text.length > 40 && !/не запустилось/.test(s.hint)); await t.ctx.close(); }
+
+console.log("8. Бот молчит (запрос висит) — маленький экран 375x600");
+{ const t = await open({ me: () => ({ hang: true }), w: 375, h: 600 }); await t.page.waitForTimeout(16500); let s = await t.st(); check("через 16 с: заставка с подписью о второй попытке", s.splash === "висит" && /попытка 2 из 3/.test(s.hint), s.hint);
+  await t.page.waitForTimeout(36000); s = await t.st(); console.log("   итог:", J({ splash: s.splash, text: s.text.slice(0, 150), btnAboveMenu: s.btnAboveMenu }));
+  check("после трех попыток: сообщение и кнопка над меню", s.splash === "убрана" && /Бот не ответил/.test(s.text) && /timeout/.test(s.text) && s.btnAboveMenu === true); await t.ctx.close(); }
+
+await browser.close(); console.log(fails ? `\nНЕ ПРОШЛО: ${fails}` : "\nВсе проверки пройдены"); process.exit(fails ? 1 : 0);

@@ -358,6 +358,16 @@
 <div class="toast" id="toast"></div>
 
 <script>
+// Если основной скрипт ниже упадет при запуске, заставку убрать будет некому: пишем причину прямо на ней.
+window.addEventListener("error", function (e) {
+  if (window.__appBooted) return;
+  var sp = document.getElementById("splash"); if (!sp || /hide/.test(sp.className)) return;
+  var h = document.getElementById("splash-hint");
+  if (!h) { h = document.createElement("div"); h.id = "splash-hint"; h.style.cssText = "position:absolute;left:24px;right:24px;bottom:16%;text-align:center;font-size:14px;line-height:1.4;color:var(--text-2)"; sp.appendChild(h); }
+  h.textContent = "Приложение не запустилось: " + ((e && e.message) || "ошибка скрипта") + ". Закрой его и открой снова; если повторится — пришли этот экран преподавателю.";
+});
+</script>
+<script>
 (function () {
   const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
   const initData = tg && tg.initData ? tg.initData : "";
@@ -2694,7 +2704,7 @@
     document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + name));
     syncTabs(name);
     removeActions(); closeSheet(); window.scrollTo(0, 0);
-    if (!state.me) return;
+    if (!state.me) { if (startError) paintStartError(); return; }
     if (name === "vocab") { renderVocab(); if (!state.vocab) { await loadVocab(); renderVocab(); } if (state.selected.size) renderActions(); }
     if (name === "study") { renderStudy(); if (!state.course) { await loadCourse(); renderStudy(); } }
     if (name === "blitz") renderBlitz();
@@ -2711,41 +2721,98 @@
   // Кнопка «назад» Telegram ведёт по экранам курса
   if (tg && tg.BackButton) { try { tg.BackButton.onClick(() => studyBack()); } catch (e) {} }
 
-  function fail(msg) { $("#page-progress").innerHTML = `<div class="notice">${msg}</div>`; }
+  // Ошибка запуска (29.12): раньше сообщение писалось на вкладку «Прогресс», а открыта была «Учеба» —
+  // на экране оставалась пустая страница без единого слова. Теперь сообщение стоит на открытой вкладке
+  // (и на любой другой, пока вход не удался), под ним кнопка повтора.
+  let startError = "";
+  function paintStartError() {
+    const page = document.querySelector(".page.active") || $("#page-study");
+    page.innerHTML = `<div class="notice">${startError}<div style="margin-top:12px"><button class="btn primary" id="start-retry">Попробовать еще раз</button></div></div>`;
+    const b = page.querySelector("#start-retry");
+    b.addEventListener("click", () => { haptic(); b.disabled = true; b.textContent = "Подключаюсь…"; boot(true); });
+  }
+  function fail(msg) { startError = msg; paintStartError(); }
+  function splashHint(text) {
+    const sp = $("#splash"); if (!sp) return;
+    let h = document.getElementById("splash-hint");
+    if (!h) { h = document.createElement("div"); h.id = "splash-hint"; h.style.cssText = "position:absolute;left:24px;right:24px;bottom:16%;text-align:center;font-size:14px;line-height:1.4;color:var(--text-2)"; sp.appendChild(h); }
+    h.textContent = text;
+  }
+  // Первый запрос к боту. Хостинг иногда не успевает ответить с первого раза (функция «спит» и просыпается дольше
+  // отведенного времени) — такой сбой, обрыв связи и молчание дольше 15 секунд повторяем, всего три попытки.
+  const tempError = (d) => !d || d.error === "network" || d.error === "timeout" || /^http_5/.test(String(d.error || ""));
+  async function loadMe(onRetry) {
+    let d = null;
+    for (let n = 1; n <= 3; n++) {
+      try { d = await Promise.race([api("me"), new Promise((r) => setTimeout(() => r({ ok: false, error: "timeout", detail: "бот не ответил за 15 секунд" }), 15000))]); }
+      catch (e) { d = { ok: false, error: "network", detail: String(e && e.message || e) }; }
+      if (!tempError(d) || n === 3) break;
+      if (onRetry) onRetry(n + 1);
+      await new Promise((r) => setTimeout(r, 1500 * n));
+    }
+    return d;
+  }
   if (NO_LOGIN) { try { applyTheme(); } catch (e) {} showNoLogin(); return; }
   const firstPage = ["vocab", "blitz", "account", "progress", "study"].includes(startPage) ? startPage : "study";
   let startedFromCache = false;
   const cachedMe = DEMO ? null : cached("me");
   if (cachedMe && cachedMe.ok) {
     // Мгновенный старт: рисуем из кэша, свежие данные подтянутся в фоне
-    startedFromCache = true;
-    state.me = cachedMe; state.gender = cachedMe.user.gender; renderProgress(cachedMe);
-    if (cached("course")) { state.course = cached("course"); }
-    showPage(firstPage);
-    setTimeout(() => $("#splash").classList.add("hide"), 50);
+    try {
+      startedFromCache = true;
+      state.me = cachedMe; state.gender = cachedMe.user.gender; renderProgress(cachedMe);
+      if (cached("course")) { state.course = cached("course"); }
+      showPage(firstPage);
+      setTimeout(() => $("#splash").classList.add("hide"), 50);
+    } catch (e) {
+      // сохраненная копия не отрисовалась — выбрасываем ее и запускаемся обычным путем, иначе приложение не откроется никогда
+      startedFromCache = false; state.me = null; state.course = null;
+      try { localStorage.removeItem(ck("me")); localStorage.removeItem(ck("course")); } catch (e2) {}
+    }
   }
-  api("me").then(async (d) => {
-    if (!d || !d.ok) {
-      if (startedFromCache && (!d || d.error === "network" || String(d.error || "").startsWith("http_"))) { state.offline = true; toast("Нет связи — работаем из сохранённой копии"); return; }
-      if (d && d.error === "no_access") fail("У тебя пока нет доступа к тренажёру. Напиши преподавателю — она откроет.");
-      else if (d && d.error === "auth") { try { localStorage.removeItem("__appToken"); } catch (e) {} fail(`Не удалось подтвердить, что это ты. Напиши боту /app и открой приложение кнопкой из его ответа. (${tgDiag()})`); }
-      else fail(`Что-то пошло не так: ${(d && d.error) || "нет ответа"}${d && d.detail ? " — " + String(d.detail).slice(0, 80) : ""}. (${tgDiag()})`);
-      if (startedFromCache) { try { localStorage.removeItem(ck("me")); } catch (e) {} showPage("progress"); }
-      return;
-    }
-    state.me = d; state.gender = d.user.gender; if (!DEMO) cacheSet("me", d);
-    setTimeout(offqFlush, 2000);
-    if (startedFromCache) {
+  function boot(again) {
+    return loadMe((n) => { if (!startedFromCache && !again) splashHint(`Подключаюсь к боту… попытка ${n} из 3`); }).then(async (d) => {
+      if (!d || !d.ok) {
+        if (startedFromCache && tempError(d)) { state.offline = true; toast("Нет связи — работаем из сохраненной копии"); return; }
+        const diag = `<div class="muted" style="font-size:11px;margin-top:8px;opacity:.7">${esc(tgDiag())}</div>`;
+        // вход не подтвержден или закрыт: сохраненную копию больше не показываем
+        if (startedFromCache) { startedFromCache = false; state.me = null; try { localStorage.removeItem(ck("me")); } catch (e) {} }
+        if (d && d.error === "no_access") fail("У тебя пока нет доступа к тренажеру. Напиши преподавателю — она откроет.");
+        else if (d && d.error === "auth") { try { localStorage.removeItem("__appToken"); } catch (e) {} fail(`Не удалось подтвердить, что это ты. Напиши боту /app и открой приложение кнопкой из его ответа.${diag}`); }
+        else if (tempError(d)) fail(`Бот не ответил с трех попыток. Обычно это проходит за минуту — нажми кнопку ниже.<div class="muted" style="font-size:12px;margin-top:8px">${esc((d && d.error) || "нет ответа")}${d && d.detail ? " — " + esc(String(d.detail).replace(/<(script|style)[\s\S]*?(<\/\1>|$)/gi, " ").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 80)) : ""}</div>${diag}`);
+        else fail(`Что-то пошло не так: ${esc((d && d.error) || "нет ответа")}${d && d.detail ? " — " + esc(String(d.detail).slice(0, 80)) : ""}.${diag}`);
+        return;
+      }
+      startError = "";
+      state.me = d; state.gender = d.user.gender; if (!DEMO) cacheSet("me", d);
+      setTimeout(offqFlush, 2000);
+      if (startedFromCache) {
+        renderProgress(d);
+        // Обновляем курс в фоне (прогресс мог измениться в чате)
+        const c = await api("course"); if (c && c.ok) { state.course = c; state.courseError = null; cacheSet("course", c); if (document.querySelector("#page-study.active")) renderStudy(); }
+        return;
+      }
       renderProgress(d);
-      // Обновляем курс в фоне (прогресс мог измениться в чате)
-      const c = await api("course"); if (c && c.ok) { state.course = c; state.courseError = null; cacheSet("course", c); if (document.querySelector("#page-study.active")) renderStudy(); }
-      return;
-    }
-    renderProgress(d);
-    showPage(firstPage);
-  }).catch(() => { if (!startedFromCache) fail("Нет связи с ботом. Проверь интернет и попробуй снова."); }).finally(() => {
-    setTimeout(() => $("#splash").classList.add("hide"), DEMO ? 400 : 150);
-  });
+      // после кнопки повтора остаемся на той вкладке, где человек ее нажал
+      const cur = ((document.querySelector(".page.active") || {}).id || "").replace("page-", "");
+      showPage(again && cur ? cur : firstPage);
+    }).catch((e) => { if (!startedFromCache) fail(`Приложение не запустилось: ${esc(String((e && e.message) || e).slice(0, 160))}`); }).finally(() => {
+      setTimeout(() => $("#splash").classList.add("hide"), DEMO ? 400 : 150);
+    });
+  }
+  // Ошибка в отрисовке не должна оставлять пустой экран: показываем ее текст — по скриншоту будет видна причина
+  function blankGuard(msg) {
+    try {
+      if (!$("#splash").classList.contains("hide") || document.getElementById("nologin")) return;
+      const pg = document.querySelector(".page.active"); if (!pg || pg.children.length || pg.textContent.trim()) return;
+      pg.innerHTML = `<div class="notice">Экран не открылся.<br><span class="muted">${esc(String(msg || "ошибка без описания").slice(0, 160))}</span><div style="margin-top:12px"><button class="btn primary" id="blank-reload">Открыть заново</button></div></div>`;
+      pg.querySelector("#blank-reload").addEventListener("click", () => location.reload());
+    } catch (e) {}
+  }
+  window.addEventListener("error", (e) => setTimeout(() => blankGuard(e && e.message), 400));
+  window.addEventListener("unhandledrejection", (e) => setTimeout(() => blankGuard(e && e.reason && (e.reason.message || e.reason)), 400));
+  window.__appBooted = true;
+  boot(false);
 })();
 </script>
 </body>
