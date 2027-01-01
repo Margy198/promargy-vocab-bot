@@ -12282,7 +12282,12 @@ async function sendTeacherPageAlert(chatId) {
   try { await courseStore().delete(stuKey(chatId, "teachalert")); } catch (e) { /* не критично */ }
   const identity = await readIdentity(chatId);
   const name = identity ? ((identity.registeredName || [identity.firstName, identity.lastName].filter(Boolean).join(" ")) || chatId) : chatId;
-  const text = `⚠️ Задания из Notion у «${name}» собрались с проблемами:\n\n${note.lines.map((l) => `• ${l}`).join("\n")}\n\nУченик видит эти страницы в таком виде. Список страниц: /pages ${name}`;
+  const list = note.lines.map((l) => `• ${l}`).join("\n");
+  // fixed — проблемы исправлены автоматически; stale — за сутки исправить не удалось (Маргарита, 01.01.2027:
+  // о самой проблеме сразу не пишем, пишем итог)
+  const text = note.kind === "fixed" ? `✅ Задания из Notion у «${name}»: исправлено, ошибок нет:\n\n${list}`
+    : note.kind === "stale" ? `⚠️ Задания из Notion у «${name}»: страница собралась с проблемами, и за сутки автоматически исправить не удалось:\n\n${list}\n\nУченик видит эти страницы в таком виде. Список страниц: /pages ${name}`
+    : `⚠️ Задания из Notion у «${name}» собрались с проблемами:\n\n${list}\n\nУченик видит эти страницы в таком виде. Список страниц: /pages ${name}`;
   let ok = false;
   let ids = null; try { ids = await adminStore().list(); } catch (e) { ids = null; }
   for (const e of (ids && ids.blobs) || []) {

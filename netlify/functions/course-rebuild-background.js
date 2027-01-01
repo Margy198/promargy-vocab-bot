@@ -22,6 +22,7 @@ import { buildTopicDrills } from "../lib/drill-builder.mjs";
 import { normalizeHomework } from "../lib/homework-normalizer.mjs";
 import { STUDENT_NOTION_SEED } from "../lib/student-notion-seed.mjs";
 import { mistakesDigest, MIST_PAGE_TITLE } from "../lib/mistakes-digest.mjs";
+import { trackIssues, issuesListBlocks, ISSUES_PAGE_TITLE, isUnfixableNote, noteCovers } from "../lib/build-issues.mjs";
 import { PREP_ITEMS_A, PREP_ITEMS_B, COND_ITEMS, GERUND_PREP_ITEMS } from "../../data/grammar-extra.mjs";
 import BUNDLED_INDEX from "../../data/course/index.mjs";
 
@@ -268,12 +269,13 @@ async function deliverStudentNotice(chatId, log) {
 }
 // Алерт преподавателю: страница ученика собралась с проблемами (ответы открытым текстом, пункты без ключа).
 // Текст и отправку админам делает telegram-webhook (?teachalert=…), здесь — блоб и вызов.
-async function deliverTeacherAlert(chatId, lines, log) {
+// kind: "fixed" — проблемы исправлены, ошибок нет; "stale" — за сутки автоматически не исправилось.
+async function deliverTeacherAlert(chatId, lines, log, kind) {
   if (!lines || !lines.length) return;
-  try { await store().setJSON(`stu:${chatId}:teachalert`, { lines: lines.slice(0, 12), at: new Date().toISOString() }); } catch (e) { return; }
+  try { await store().setJSON(`stu:${chatId}:teachalert`, { lines: lines.slice(0, 12), at: new Date().toISOString(), ...(kind ? { kind } : {}) }); } catch (e) { return; }
   const base = (process.env.URL || "").replace(/\/+$/, "");
   const url = `${base}/telegram-webhook?teachalert=${encodeURIComponent(process.env.TELEGRAM_WEBHOOK_SECRET || "")}&chat=${chatId}`;
-  try { const r = await fetch(url); if (r.ok) { log.push(`преподавателю отправлен алерт о проблемных страницах (${lines.length})`); return; } log.push(`алерт преподавателю не отправлен (HTTP ${r.status})`); }
+  try { const r = await fetch(url); if (r.ok) { log.push(kind === "fixed" ? `преподавателю отправлено: страницы исправлены (${lines.length})` : `преподавателю отправлен алерт о проблемных страницах (${lines.length})`); return; } log.push(`алерт преподавателю не отправлен (HTTP ${r.status})`); }
   catch (e) { log.push(`алерт преподавателю не отправлен (${String((e && e.message) || e).slice(0, 60)})`); }
 }
 
@@ -350,6 +352,61 @@ async function collectPronWords(chatId, log) {
     if (words.length) log.push(`произношение: слов ${words.length}${fresh.length ? ` (+${fresh.length})` : ""}`);
   } catch (e) { log.push(`произношение: не собралось (${String((e && e.message) || e).slice(0, 60)})`); }
 }
+// Проблемные страницы (Маргарита, 01.01.2027): преподавателю о проблеме сразу не пишем. Проблема попадает
+// в список на карточке ученика в Notion («Сборка с проблемами»), его разбирает задача починки. Когда страница
+// собралась чисто — преподавателю уходит «исправлено, ошибок нет». Если за сутки не исправилось — один раз
+// говорим о проблеме. Страница-список существует, только пока в ней что-то есть.
+async function handleBuildIssues(chatId, topics, prevIndex, log) {
+  try {
+    const key = `stu:${chatId}:issues`;
+    const prevState = await store().get(key, { type: "json" });
+    // для первой сборки по новой схеме: что появилось именно сейчас (по старой схеме ушло бы алертом)
+    const prevIssues = new Map(((prevIndex && prevIndex.topics) || []).map((t) => [t.id, (t.issues || []).join("|")]));
+    const freshIds = new Set(topics.filter((t) => t.issues && t.issues.length && prevIssues.get(t.id) !== t.issues.join("|")).map((t) => t.id));
+    const r = trackIssues(prevState, topics, Date.now(), freshIds);
+    await store().setJSON(key, { ...r.state, list: (prevState && prevState.list) || null });
+    if (r.listed.length) log.push(`страниц с проблемами в очереди на починку: ${r.listed.length}`);
+    if (r.fixed.length) await deliverTeacherAlert(chatId, r.fixed.map((t) => `«${String(t).slice(0, 80)}»`), log, "fixed");
+    if (r.stale.length) {
+      // о странице с пометкой «Не чинится автоматически» задача починки уже написала сама — второй раз не пишем
+      let notes = [];
+      const lp = prevState && prevState.list && prevState.list.pageId;
+      if (lp) { try { notes = (await allChildren(lp)).filter(isUnfixableNote); } catch (e) {} }
+      const lines = r.stalePages.filter((p) => !notes.some((n) => noteCovers(n, p.title))).flatMap((p) => p.issues);
+      if (lines.length) await deliverTeacherAlert(chatId, lines, log, "stale");
+      else log.push("проблема висит дольше суток, но о ней уже сообщила задача починки");
+    }
+    await exportIssuesList(chatId, key, r, log);
+  } catch (e) { log.push(`проблемные страницы: учет не сработал (${String((e && e.message) || e).slice(0, 80)})`); }
+}
+async function exportIssuesList(chatId, key, r, log) {
+  try {
+    const st = (await store().get(key, { type: "json" })) || {};
+    const list = st.list || {};
+    if (!r.listed.length) {
+      if (list.pageId) { try { await notion(`/pages/${list.pageId}`, { method: "PATCH", body: { archived: true } }); } catch (e) {} await store().setJSON(key, { ...st, list: null }); log.push("список проблемных страниц в Notion убран"); }
+      return;
+    }
+    const d = issuesListBlocks(r.listed);
+    if (list.pageId && list.sig === d.sig) return; // список прежний — страницу не трогаем, пометки задачи починки остаются
+    const sp = await studentPageOf(chatId); if (!sp) return;
+    let pageId = list.pageId || "";
+    if (pageId) { try { const pg = await notion(`/pages/${pageId}`); if (pg.archived || pg.in_trash) pageId = ""; } catch (e) { pageId = ""; } }
+    if (!pageId) {
+      const pg = await notion("/pages", { method: "POST", body: { parent: { page_id: sp }, properties: { title: { title: [{ type: "text", text: { content: ISSUES_PAGE_TITLE } }] } }, children: d.blocks } });
+      pageId = nid(pg.id);
+    } else {
+      for (const b of await allChildren(pageId)) {
+        if (r.listed.some((p) => noteCovers(b, p.title))) continue; // пометку задачи починки о странице, которая еще в списке, оставляем
+        try { await notion(`/blocks/${b.id}`, { method: "DELETE" }); } catch (e) {}
+      }
+      await notion(`/blocks/${pageId}/children`, { method: "PATCH", body: { children: d.blocks } });
+    }
+    await store().setJSON(key, { ...st, list: { pageId, sig: d.sig } });
+    log.push(`список проблемных страниц в Notion обновлен (${d.count})`);
+  } catch (e) { log.push(`список проблемных страниц в Notion не записался (${String((e && e.message) || e).slice(0, 80)})`); }
+}
+
 // Ошибки из приложения → страница «Ошибки из приложения» на карточке ученика в Notion (Маргарита, 01.01.2027).
 // Ее читают ночная «Домашка из Notion» и чаты, когда составляют ученику новые упражнения.
 // Пишем только при изменении содержимого (stu:<chatId>:mistexport хранит id страницы и отпечаток);
@@ -553,11 +610,8 @@ async function runStudent(body) {
       if (fresh.length) log.push(`новых заданий: ${fresh.length}`);
       if (grew.length) log.push(`пополнились: ${grew.map((t) => `«${t.title.slice(0, 30)}» (+${t.added})`).join(", ")}`);
     }
-    // Алерт преподавателю о проблемных страницах: только о новых проблемах — то, что уже было
-    // в прошлом индексе с тем же текстом, не повторяем (иначе спам каждый час)
-    const prevIssues = new Map(((prev && prev.topics) || []).map((t) => [t.id, (t.issues || []).join("|")]));
-    const alertLines = topics.filter((t) => t.issues && t.issues.length && prevIssues.get(t.id) !== t.issues.join("|")).flatMap((t) => t.issues);
-    await deliverTeacherAlert(chatId, alertLines, log);
+    // Проблемные страницы: сначала в очередь на автоматическую починку, преподавателю — только итог
+    await handleBuildIssues(chatId, topics, prev, log);
     // Слова на произношение (звездочка в «Слова с урока») — набор и уведомление о новых
     await collectPronWords(chatId, log);
     // Ошибки из приложения — на страницу Notion, откуда их берут при создании новых упражнений
