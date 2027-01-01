@@ -82,7 +82,9 @@ export function missingTranslation(d, french) {
   if (!new RegExp(`[${LAT}]{2}`, "i").test(q)) return "";
   const title = T(d.task || "");
   if (/перев[оеё]д|перевед|значит|означает/i.test(q + " " + title)) return "";
-  if (new RegExp(`[${LAT}]\\s*\\([а-яё][^()]*\\)`, "i").test(q)) return ""; // перевод стоит в самом вопросе: «... femme (женщина)»
+  // перевод или подсказка смысла стоит в самом вопросе: «... femme (женщина)», «Il habite ... Canada. (в Канаде)»,
+  // «Tu travailles ? (да, работаю)» — между словом и скобкой допускается знак конца предложения
+  if (new RegExp(`[${LAT}0-9]\\s*[.!?…]*\\s*\\([а-яё][^()]*\\)`, "i").test(q)) return "";
   const core = q.replace(/\s+(читается|произносится|пишется)$/i, "").replace(/\([^()]*\)/g, " ").trim();
   const right = T((d.options && d.options[d.correct]) || (d.accept && d.accept[0]) || d.answer || "");
   const ansRu = /[а-яё]/i.test(right);
