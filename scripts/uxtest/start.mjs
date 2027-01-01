@@ -17,12 +17,13 @@ let fails = 0; const check = (name, cond, extra = "") => { if (!cond) fails++; c
 const open = async (o) => {
   const ctx = await mk(o.w, o.h); const page = await ctx.newPage(); const errs = []; const calls = [];
   page.on("pageerror", (e) => errs.push(e.message.slice(0, 160)));
-  await page.route("**/telegram-webhook", async (route) => { let b = {}; try { b = JSON.parse(route.request().postData() || "{}"); } catch (e) {} calls.push(b.action);
+  await page.route("**/telegram-webhook", async (route) => { let b = {}; try { b = JSON.parse(route.request().postData() || "{}"); } catch (e) {} calls.push(b.action); if (o.onBody) o.onBody(b);
     if (b.action === "me") { const n = calls.filter((x) => x === "me").length; const m = o.me ? o.me(n) : null; if (m) { if (m.hang) return; if (m.abort) return route.abort(); if (m.delay) await new Promise((r) => setTimeout(r, m.delay)); if (m.json) return route.fulfill({ status: m.status || 200, contentType: "application/json", body: JSON.stringify(m.json) }); if (m.status) return route.fulfill({ status: m.status, contentType: "text/html", body: "<html><head><title>502</title></head><body><h1>Bad Gateway</h1><script>alert(1)</scr" + "ipt></body></html>" }); } }
     const r = b.action === "me" ? me : b.action === "course" ? course : b.action === "vocab" ? vocab : b.action === "options" ? options : { ok: true };
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(r) }); });
-  await page.addInitScript(`try { if (!sessionStorage.getItem("__once")) { sessionStorage.setItem("__once", "1"); ${o.ls || ""} } } catch (e) {}\n` + TG);
-  await page.goto(`http://localhost:${PORT}/app/`);
+  await page.addInitScript(`try { if (!sessionStorage.getItem("__once")) { sessionStorage.setItem("__once", "1"); ${o.ls || ""} } } catch (e) {}\n` + (o.noMock ? "" : TG));
+  if (o.before) await o.before(page);
+  await page.goto(`http://localhost:${PORT}/app/${o.hash || ""}`, { waitUntil: "commit" });
   const st = async () => page.evaluate(() => { const a = document.querySelector(".page.active"); const tab = document.querySelector(".tab.active"); const sp = document.querySelector("#splash"); const h = document.querySelector("#splash-hint"); const b = a && a.querySelector("#start-retry, #blank-reload"); const tb = document.querySelector("#tabbar").getBoundingClientRect(); return { splash: /hide/.test(sp.className) ? "убрана" : "висит", hint: h ? h.textContent : "", tab: tab ? tab.textContent.trim() : "-", page: a ? a.id : "-", text: a ? a.innerText.replace(/\n+/g, " | ").slice(0, 230) : "", btn: b ? b.textContent : "", btnAboveMenu: b ? b.getBoundingClientRect().bottom <= tb.top : null, toast: (document.querySelector(".toast") || {}).textContent || "" }; });
   return { ctx, page, errs, calls, st };
 };
@@ -80,4 +81,32 @@ console.log("8. Бот молчит (запрос висит) — маленьк
   await t.page.waitForTimeout(36000); s = await t.st(); console.log("   итог:", J({ splash: s.splash, text: s.text.slice(0, 150), btnAboveMenu: s.btnAboveMenu }));
   check("после трех попыток: сообщение и кнопка над меню", s.splash === "убрана" && /Бот не ответил/.test(s.text) && /timeout/.test(s.text) && s.btnAboveMenu === true); await t.ctx.close(); }
 
+
+// ---------- медленные чужие серверы: страница не должна оставаться белой (01.01.2027)
+const INIT = "query_id=x&user=%7B%22id%22%3A100000001%2C%22first_name%22%3A%22Test%22%7D&hash=abc";
+const HASH = `#tgWebAppData=${encodeURIComponent(INIT)}&tgWebAppVersion=8.0&tgWebAppPlatform=ios`;
+const drawn = async (page) => page.evaluate(() => ({ body: !!document.body, splash: !!document.querySelector("#splash"), tabs: document.querySelectorAll(".tab").length }));
+console.log("9. Скрипт Telegram не отвечает (telegram.org висит)");
+{ let sent = ""; const t = await open({ noMock: true, hash: HASH, onBody: (b) => { if (b.action === "me") sent = b.initData || ""; }, before: (page) => page.route("**/telegram-web-app.js", () => {}) });
+  await t.page.waitForTimeout(1200); const d = await drawn(t.page); check("через 1,2 с страница нарисована: заставка и меню на месте, экран не белый", d.body && d.splash && d.tabs === 6, J(d));
+  await t.page.waitForTimeout(3300); const s = await t.st(); const br = await t.page.evaluate(() => ({ used: !!(window.__tgBridge && window.__tgBridge.used), fallback: !!(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.__fallback) }));
+  check("через 4,5 с приложение открыто через запасной мост", s.splash === "убрана" && s.text.length > 40 && br.used && br.fallback, J({ ...br, text: s.text.slice(0, 40) }));
+  check("вход отправлен с данными Telegram из адреса", sent === INIT, sent.slice(0, 40));
+  check("ошибок скрипта нет", t.errs.length === 0, J(t.errs)); await t.ctx.close(); }
+console.log("10. Шрифты Google не отвечают");
+{ const t = await open({ before: (page) => page.route("**/fonts.googleapis.com/**", () => {}) });
+  await t.page.waitForTimeout(1200); const d = await drawn(t.page); check("через 1,2 с страница нарисована", d.body && d.splash && d.tabs === 6, J(d));
+  await t.page.waitForTimeout(2500); const s = await t.st(); check("приложение открыто", s.splash === "убрана" && s.text.length > 40, s.text.slice(0, 40)); await t.ctx.close(); }
+console.log("11. Скрипт Telegram пришел с опозданием, уже после запуска");
+{ const t = await open({ noMock: true, hash: HASH, before: (page) => page.route("**/telegram-web-app.js", async (route) => { await new Promise((r) => setTimeout(r, 4200)); try { await route.fulfill({ status: 200, contentType: "application/javascript", body: "window.Telegram = { WebApp: { late: true } };" }); } catch (e) {} }) });
+  await t.page.waitForTimeout(6000); const br = await t.page.evaluate(() => ({ fallback: !!(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.__fallback), late: !!(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.late) }));
+  check("мост остался на месте, опоздавший скрипт его не подменил", br.fallback && !br.late, J(br));
+  await t.page.click('.tab[data-page="progress"]'); await t.page.waitForTimeout(400); const s = await t.st(); check("приложение работает дальше", s.page === "page-progress" && /Привет/.test(s.text), s.text.slice(0, 30));
+  check("ошибок скрипта нет", t.errs.length === 0, J(t.errs)); await t.ctx.close(); }
+console.log("12. Скрипт Telegram загрузился вовремя");
+{ const sdk = `window.Telegram = { WebApp: { initData: ${JSON.stringify(INIT)}, initDataUnsafe: { user: { id: 100000001, first_name: "Test" } }, version: "8.0", platform: "ios", colorScheme: "light", themeParams: {}, ready() {}, expand() {}, close() {}, setHeaderColor() {}, setBackgroundColor() {}, setBottomBarColor() {}, onEvent() {}, offEvent() {}, openLink() {}, openTelegramLink() {}, BackButton: { show() {}, hide() {}, onClick() {}, offClick() {} }, HapticFeedback: { impactOccurred() {}, notificationOccurred() {}, selectionChanged() {} } } };`;
+  const t = await open({ noMock: true, hash: HASH, before: (page) => page.route("**/telegram-web-app.js", (route) => route.fulfill({ status: 200, contentType: "application/javascript", body: sdk })) });
+  await t.page.waitForTimeout(1500); const s = await t.st(); const br = await t.page.evaluate(() => ({ used: !!(window.__tgBridge && window.__tgBridge.used), sdk: !!(window.__tgBridge && window.__tgBridge.sdk) }));
+  check("приложение открыто за 1,5 с, работает официальный скрипт, мост не нужен", s.splash === "убрана" && s.text.length > 40 && br.sdk && !br.used, J(br));
+  check("ошибок скрипта нет", t.errs.length === 0, J(t.errs)); await t.ctx.close(); }
 await browser.close(); console.log(fails ? `\nНЕ ПРОШЛО: ${fails}` : "\nВсе проверки пройдены"); process.exit(fails ? 1 : 0);

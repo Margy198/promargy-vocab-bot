@@ -8,7 +8,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="apple-touch-icon" href="apple-touch-icon.png" />
-<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700&family=Nunito+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<!-- Шрифты подключаются, не задерживая страницу: при медленном fonts.googleapis.com экран оставался белым -->
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700&family=Nunito+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
 <script>
 // Параметры запуска Telegram приходят в адресе (#tgWebAppData=…), но официальный скрипт
 // стирает их сразу после чтения. Поэтому забираем их ДО его загрузки.
@@ -25,12 +27,32 @@
   window.__tgLaunch = p;
 })();
 </script>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script>
+// Официальный скрипт Telegram грузим, не останавливая страницу (01.01.2027). Обычный <script src> в <head>
+// при медленном или недоступном telegram.org держал экран полностью белым, пока запрос не оборвется.
+// Ждем его не дольше 2,5 секунды: дальше приложение запускается через запасной мост (он ниже).
+(function () {
+  var st = window.__tgSdk = { done: false, ok: false, cbs: [], bridge: null };
+  function fin(ok) { if (st.done) return; st.done = true; st.ok = ok; st.cbs.splice(0).forEach(function (f) { try { f(); } catch (e) {} }); }
+  st.wait = function (f) { if (st.done) f(); else st.cbs.push(f); };
+  try {
+    var s = document.createElement("script"); s.src = "https://telegram.org/js/telegram-web-app.js"; s.async = true;
+    s.onload = function () {
+      // скрипт пришел уже после запуска через мост: возвращаем мост на место, иначе кнопка «Назад» и события Telegram уйдут мимо приложения
+      if (st.done && !st.ok && st.bridge) { try { window.Telegram = st.bridge; } catch (e) {} return; }
+      fin(true);
+    };
+    s.onerror = function () { fin(false); };
+    document.head.appendChild(s);
+  } catch (e) { fin(false); }
+  setTimeout(function () { fin(false); }, 2500);
+})();
+</script>
 <script>
 // Запасной мост с Telegram на случай, если telegram.org недоступен (например, заблокирован у провайдера)
 // и официальный SDK не загрузился. Telegram передаёт данные запуска в hash адреса (#tgWebAppData=…),
 // а команды принимает через TelegramWebviewProxy (десктоп/мобильные) или postMessage (web.telegram.org).
-(function () {
+window.__tgBridgeInit = function () {
   var sdk = !!(window.Telegram && window.Telegram.WebApp);
   var params = window.__tgLaunch || {};
   var source = params.tgWebAppData ? "адрес" : "";
@@ -95,8 +117,9 @@
     if (type === "viewport_changed") fire("viewportChanged", data);
   }
   window.Telegram = { WebApp: app, WebView: { receiveEvent: receive, postEvent: post, initParams: params } };
+  if (window.__tgSdk) window.__tgSdk.bridge = window.Telegram;
   window.addEventListener("message", function (ev) { var d = ev.data; if (typeof d === "string") { try { d = JSON.parse(d); } catch (e) { return; } } if (d && d.eventType) receive(d.eventType, d.eventData); });
-})();
+};
 </script>
 <style>
   /* Дизайн-система из макетов Маргариты (Sketch «Приложение 1»):
@@ -368,7 +391,7 @@ window.addEventListener("error", function (e) {
 });
 </script>
 <script>
-(function () {
+window.__appMain = function () {
   const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
   const initData = tg && tg.initData ? tg.initData : "";
   const API = "/telegram-webhook";
@@ -2813,7 +2836,9 @@ window.addEventListener("error", function (e) {
   window.addEventListener("unhandledrejection", (e) => setTimeout(() => blankGuard(e && e.reason && (e.reason.message || e.reason)), 400));
   window.__appBooted = true;
   boot(false);
-})();
+};
+// Запуск: как только загрузился скрипт Telegram, либо он не ответил за 2,5 секунды (тогда работает запасной мост)
+window.__tgSdk.wait(function () { try { window.__tgBridgeInit(); } catch (e) {} window.__appMain(); });
 </script>
 </body>
 </html>
