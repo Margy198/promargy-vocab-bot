@@ -65,3 +65,57 @@ export function mistakesDigest({ mist, wrong, vocab, now = Date.now() } = {}) {
   const body = blocks.length ? blocks : [para(`За последние ${MIST_EXPORT_DAYS} день ошибок в приложении нет.`)];
   return { count, sig, lines, blocks: [para(intro), ...body] };
 }
+
+// ---------- Одна страница на карточку ученика (Маргарита, 01.01.2027) ----------
+// К одной карточке Notion могут быть привязаны несколько аккаунтов бота, а в одном аккаунте могут лежать слова
+// разных языков (папки «итальянский», «французский»). На страницу карточки идут ошибки всех ее аккаунтов
+// и слова только из папок ее языка.
+
+// Язык по названию карточки или папки: «Маргарита Французский» → fr, папка «итальянский» → it. Не назван — null.
+// Ловим название языка, а не страны: папка «Италия» с английскими словами для поездки остается английской.
+// После кириллицы \b не работает, поэтому границы короткого кода заданы явно.
+const LANGS = [
+  ["fr", /французск|french|fran[cç]ais|(?:^|[^a-zа-яё])(?:fr|фр|франц)(?![a-zа-яё])/i],
+  ["it", /итальянск|italian|(?:^|[^a-zа-яё])(?:it|ит|итал)(?![a-zа-яё])/i],
+  ["de", /немецк|german|deutsch/i],
+  ["es", /испанск|spanish|espa[nñ]ol/i],
+  ["en", /английск|english|(?:^|[^a-zа-яё])(?:en|eng|англ)(?![a-zа-яё])/i],
+];
+export function langOfName(name) {
+  const v = String(name || "");
+  for (const [code, re] of LANGS) if (re.test(v)) return code;
+  return null;
+}
+// Подходит ли папка карточке. Язык карточки по умолчанию — английский (так у всех учеников, кроме карточек,
+// где язык назван в заголовке). Папка без названного языка (тематическая, «общие слова», слово из общей
+// библиотеки) относится к английскому; папка с названным языком — только к карточке этого языка.
+export function folderFitsCard(folder, cardTitle) {
+  const card = langOfName(cardTitle) || "en";
+  return (langOfName(folder) || "en") === card;
+}
+// accounts — [{ mist, wrong, vocab }] по каждому аккаунту карточки. Возвращает общие { mist, wrong, vocab } для mistakesDigest.
+export function cardScope(accounts, cardTitle) {
+  const topics = {}; const wrong = {}; const vocab = []; const seen = new Set();
+  for (const a of accounts || []) {
+    for (const [id, t] of Object.entries((a && a.mist && a.mist.topics) || {})) {
+      if (!t) continue;
+      const o = topics[id];
+      if (!o) { topics[id] = { ...t, items: { ...(t.items || {}) }, results: { ...(t.results || {}) } }; continue; }
+      if (String(t.at || "") > String(o.at || "")) { o.at = t.at; if (t.title) o.title = t.title; }
+      for (const [k, m] of Object.entries(t.items || {})) {
+        const e = o.items[k];
+        if (!e) o.items[k] = m;
+        else if (m) { const later = String(m.at || "") > String(e.at || "") ? m : e; o.items[k] = { ...later, n: (e.n || 1) + (m.n || 1) }; }
+      }
+      for (const [ex, r] of Object.entries(t.results || {})) { const e = o.results[ex]; if (!e || String((r && r.at) || "") > String(e.at || "")) o.results[ex] = r; }
+    }
+    const byEn = new Map((Array.isArray(a && a.vocab) ? a.vocab : []).filter((w) => w && w.en).map((w) => [String(w.en).toLowerCase(), w]));
+    for (const [en, n] of Object.entries((a && a.wrong) || {})) {
+      const w = byEn.get(String(en).toLowerCase());
+      if (!folderFitsCard(w ? w.topic : null, cardTitle)) continue; // слова нет в словаре ученика — считаем его словом без папки
+      wrong[en] = (wrong[en] || 0) + (Number(n) || 0);
+      if (w && !seen.has(String(en).toLowerCase())) { seen.add(String(en).toLowerCase()); vocab.push(w); }
+    }
+  }
+  return { mist: { topics }, wrong, vocab };
+}

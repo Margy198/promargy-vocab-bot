@@ -21,7 +21,7 @@ import { buildLevel, assembleIndex, parseLevelPage, blocksToMarkdown, buildTopic
 import { buildTopicDrills } from "../lib/drill-builder.mjs";
 import { normalizeHomework } from "../lib/homework-normalizer.mjs";
 import { STUDENT_NOTION_SEED } from "../lib/student-notion-seed.mjs";
-import { mistakesDigest, MIST_PAGE_TITLE } from "../lib/mistakes-digest.mjs";
+import { mistakesDigest, cardScope, MIST_PAGE_TITLE } from "../lib/mistakes-digest.mjs";
 import { trackIssues, issuesListBlocks, ISSUES_PAGE_TITLE, isUnfixableNote, noteCovers } from "../lib/build-issues.mjs";
 import { PREP_ITEMS_A, PREP_ITEMS_B, COND_ITEMS, GERUND_PREP_ITEMS } from "../../data/grammar-extra.mjs";
 import BUNDLED_INDEX from "../../data/course/index.mjs";
@@ -413,16 +413,52 @@ async function exportIssuesList(chatId, key, r, log) {
 // страницу бот переписывает целиком: старые блоки удаляет, новые добавляет одним запросом.
 async function exportMistakes(chatId, log) {
   try {
-    const key = `stu:${chatId}:mistexport`;
-    const st = (await store().get(key, { type: "json" })) || {};
-    const mist = await store().get(`mist:${chatId}`, { type: "json" });
-    let wrong = {}, vocab = [];
-    try { wrong = ((await getStore("vocab-bot-stats", { consistency: "strong" }).get(String(chatId), { type: "json" })) || {}).wrong || {}; } catch (e) {}
-    try { vocab = (await getStore("vocab-bot-words", { consistency: "strong" }).get(`words:${chatId}`, { type: "json" })) || []; } catch (e) {}
-    const d = mistakesDigest({ mist, wrong, vocab });
-    if (!d.count && !st.pageId) return;   // ошибок нет и страницы еще не было — заводить ее незачем
-    if (st.sig === d.sig && st.pageId) return; // с прошлой записи ничего не изменилось
     const sp = await studentPageOf(chatId); if (!sp) return;
+    const key = `card:${sp}:mistexport`; const now = Date.now(); const HOUR = 3600 * 1000;
+    let st = await store().get(key, { type: "json" }); let dirty = false;
+    // аккаунты этой карточки: список привязок перечитываем раз в 6 часов
+    let accounts = st && Array.isArray(st.accounts) && st.accounts.includes(String(chatId)) && now - Date.parse(st.accAt || 0) < 6 * HOUR ? st.accounts : null;
+    if (!accounts) {
+      accounts = [String(chatId)];
+      for (const k of (await store().list({ prefix: "stu:" })).blobs.map((b) => b.key).filter((x) => /^stu:\d+:link$/.test(x))) {
+        const id = k.split(":")[1]; if (accounts.includes(id)) continue;
+        const link = await store().get(k, { type: "json" });
+        if (link && (link.studentPageId === sp || link.pageId === sp)) accounts.push(id);
+      }
+      accounts.sort((a, b) => a.length - b.length || a.localeCompare(b)); dirty = true; st = st ? { ...st, accAt: new Date(now).toISOString() } : st;
+    }
+    // переход со схемы «страница на аккаунт»: одну прежнюю страницу берем себе, остальные после записи уберем
+    if (!st) {
+      st = { dupes: [], accAt: new Date(now).toISOString() };
+      for (const acc of accounts) {
+        const old = await store().get(`stu:${acc}:mistexport`, { type: "json" });
+        if (!old || !old.pageId) continue;
+        if (!st.pageId) { st.pageId = old.pageId; st.sig = accounts.length === 1 ? old.sig : ""; st.count = old.count || 0; }
+        else if (old.pageId !== st.pageId) st.dupes.push(old.pageId);
+      }
+      dirty = true;
+    }
+    const parts = [];
+    for (const acc of accounts) {
+      const mist = await store().get(`mist:${acc}`, { type: "json" });
+      let wrong = {}, vocab = [];
+      try { wrong = ((await getStore("vocab-bot-stats", { consistency: "strong" }).get(String(acc), { type: "json" })) || {}).wrong || {}; } catch (e) {}
+      try { vocab = (await getStore("vocab-bot-words", { consistency: "strong" }).get(`words:${acc}`, { type: "json" })) || []; } catch (e) {}
+      parts.push({ mist, wrong, vocab });
+    }
+    // название карточки нужно только для отбора слов по папкам; перечитываем раз в сутки
+    let title = st.title || "";
+    if (parts.some((p) => Object.keys(p.wrong).length) && (!st.titleAt || now - Date.parse(st.titleAt) > 24 * HOUR)) {
+      try {
+        const pg = await notion(`/pages/${sp}`);
+        const tp = Object.values(pg.properties || {}).find((x) => x && x.type === "title");
+        title = ((tp && tp.title) || []).map((x) => x.plain_text || (x.text && x.text.content) || "").join("").trim();
+        st.title = title; st.titleAt = new Date(now).toISOString(); dirty = true;
+      } catch (e) { if (!st.titleAt) { log.push("ошибки из приложения: не прочитала название карточки, пропускаю до следующего раза"); return; } }
+    }
+    const d = mistakesDigest(cardScope(parts, title));
+    const keep = { ...st, accounts };
+    if ((!d.count && !st.pageId) || (st.sig === d.sig && st.pageId && !(st.dupes || []).length)) { if (dirty) await store().setJSON(key, keep); return; } // писать нечего либо с прошлой записи ничего не изменилось
     let pageId = st.pageId || "";
     if (pageId) {
       // страницу могли удалить руками — тогда заводим новую
@@ -435,8 +471,11 @@ async function exportMistakes(chatId, log) {
       for (const b of await allChildren(pageId)) { try { await notion(`/blocks/${b.id}`, { method: "DELETE" }); } catch (e) {} }
       await notion(`/blocks/${pageId}/children`, { method: "PATCH", body: { children: d.blocks } });
     }
-    await store().setJSON(key, { pageId, sig: d.sig, count: d.count, at: new Date().toISOString() });
-    log.push(`ошибки из приложения: в Notion записано ${d.count}`);
+    // вторая страница той же карточки, заведенная ботом по прежней схеме, больше не нужна
+    let removed = 0;
+    for (const id of st.dupes || []) { if (id === pageId) continue; try { await notion(`/pages/${id}`, { method: "PATCH", body: { archived: true } }); removed++; } catch (e) {} }
+    await store().setJSON(key, { ...keep, dupes: [], pageId, sig: d.sig, count: d.count, at: new Date().toISOString() });
+    log.push(`ошибки из приложения: в Notion записано ${d.count}${accounts.length > 1 ? ` (аккаунтов на карточке: ${accounts.length})` : ""}${removed ? `, лишних страниц убрано: ${removed}` : ""}`);
   } catch (e) { log.push(`ошибки из приложения: не записались (${String((e && e.message) || e).slice(0, 80)})`); }
 }
 // Режим taskDone: ученик прошел задание → в карточке того урока, где оно задано, дописываем отметку; если урок не нашли — в саму страницу задания
