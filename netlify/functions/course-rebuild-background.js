@@ -21,6 +21,7 @@ import { buildLevel, assembleIndex, parseLevelPage, blocksToMarkdown, buildTopic
 import { buildTopicDrills } from "../lib/drill-builder.mjs";
 import { normalizeHomework } from "../lib/homework-normalizer.mjs";
 import { STUDENT_NOTION_SEED } from "../lib/student-notion-seed.mjs";
+import { mistakesDigest, MIST_PAGE_TITLE } from "../lib/mistakes-digest.mjs";
 import { PREP_ITEMS_A, PREP_ITEMS_B, COND_ITEMS, GERUND_PREP_ITEMS } from "../../data/grammar-extra.mjs";
 import BUNDLED_INDEX from "../../data/course/index.mjs";
 
@@ -349,6 +350,38 @@ async function collectPronWords(chatId, log) {
     if (words.length) log.push(`произношение: слов ${words.length}${fresh.length ? ` (+${fresh.length})` : ""}`);
   } catch (e) { log.push(`произношение: не собралось (${String((e && e.message) || e).slice(0, 60)})`); }
 }
+// Ошибки из приложения → страница «Ошибки из приложения» на карточке ученика в Notion (Маргарита, 01.01.2027).
+// Ее читают ночная «Домашка из Notion» и чаты, когда составляют ученику новые упражнения.
+// Пишем только при изменении содержимого (stu:<chatId>:mistexport хранит id страницы и отпечаток);
+// страницу бот переписывает целиком: старые блоки удаляет, новые добавляет одним запросом.
+async function exportMistakes(chatId, log) {
+  try {
+    const key = `stu:${chatId}:mistexport`;
+    const st = (await store().get(key, { type: "json" })) || {};
+    const mist = await store().get(`mist:${chatId}`, { type: "json" });
+    let wrong = {}, vocab = [];
+    try { wrong = ((await getStore("vocab-bot-stats", { consistency: "strong" }).get(String(chatId), { type: "json" })) || {}).wrong || {}; } catch (e) {}
+    try { vocab = (await getStore("vocab-bot-words", { consistency: "strong" }).get(`words:${chatId}`, { type: "json" })) || []; } catch (e) {}
+    const d = mistakesDigest({ mist, wrong, vocab });
+    if (!d.count && !st.pageId) return;   // ошибок нет и страницы еще не было — заводить ее незачем
+    if (st.sig === d.sig && st.pageId) return; // с прошлой записи ничего не изменилось
+    const sp = await studentPageOf(chatId); if (!sp) return;
+    let pageId = st.pageId || "";
+    if (pageId) {
+      // страницу могли удалить руками — тогда заводим новую
+      try { const pg = await notion(`/pages/${pageId}`); if (pg.archived || pg.in_trash) pageId = ""; } catch (e) { pageId = ""; }
+    }
+    if (!pageId) {
+      const pg = await notion("/pages", { method: "POST", body: { parent: { page_id: sp }, properties: { title: { title: [{ type: "text", text: { content: MIST_PAGE_TITLE } }] } }, children: d.blocks } });
+      pageId = nid(pg.id);
+    } else {
+      for (const b of await allChildren(pageId)) { try { await notion(`/blocks/${b.id}`, { method: "DELETE" }); } catch (e) {} }
+      await notion(`/blocks/${pageId}/children`, { method: "PATCH", body: { children: d.blocks } });
+    }
+    await store().setJSON(key, { pageId, sig: d.sig, count: d.count, at: new Date().toISOString() });
+    log.push(`ошибки из приложения: в Notion записано ${d.count}`);
+  } catch (e) { log.push(`ошибки из приложения: не записались (${String((e && e.message) || e).slice(0, 80)})`); }
+}
 // Режим taskDone: ученик прошел задание → в карточке того урока, где оно задано, дописываем отметку; если урок не нашли — в саму страницу задания
 async function runTaskDone(body) {
   const chatId = String(body.chatId || ""), topicId = String(body.topicId || "");
@@ -527,6 +560,8 @@ async function runStudent(body) {
     await deliverTeacherAlert(chatId, alertLines, log);
     // Слова на произношение (звездочка в «Слова с урока») — набор и уведомление о новых
     await collectPronWords(chatId, log);
+    // Ошибки из приложения — на страницу Notion, откуда их берут при создании новых упражнений
+    await exportMistakes(chatId, log);
     // Доставка уведомления — отдельным шагом и с повтором: если в прошлый раз вебхук не ответил, пробуем снова
     await deliverStudentNotice(chatId, log);
     log.push(`готово: страниц ${topics.length}, обновлено ${rebuilt}`);
