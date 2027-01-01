@@ -2,7 +2,7 @@
 // сбои первого запроса к боту (502, обрыв связи, молчание), отказ во входе, испорченная копия.
 // Пустого экрана быть не должно ни в одном случае: либо приложение, либо сообщение с кнопкой повтора.
 // Ответы бота подменяются демо-данными самого приложения; к настоящему боту тест не обращается.
-// UX_FIXTURES=<папка> node scripts/uxtest/server.mjs <порт> &   затем   node scripts/uxtest/start.mjs <порт>   (идет около минуты)
+// UX_FIXTURES=<папка> PORT=<порт> node scripts/uxtest/server.mjs &   затем   UX_FIXTURES=<папка> node scripts/uxtest/start.mjs <порт>   (идет около двух минут)
 import { createRequire } from "node:module"; import { mine } from "./server.mjs";
 const PORT = Number(process.argv[2] || 8787);
 const { chromium } = createRequire(import.meta.url)("/opt/npm-tools/node_modules/playwright");
@@ -12,13 +12,15 @@ const TG = `const noop = () => {}; const btn = { show: noop, hide: noop, onClick
   window.Telegram = { WebApp: new Proxy({ initData: "query_id=x&user=%7B%22id%22%3A100000001%7D&hash=abc", initDataUnsafe: { user: { id: 100000001, first_name: "Test" } }, version: "8.0", platform: "ios", colorScheme: "light", themeParams: {}, viewportHeight: 700, viewportStableHeight: 700, isExpanded: true, BackButton: btn, MainButton: btn, SettingsButton: btn, HapticFeedback: { impactOccurred: noop, notificationOccurred: noop, selectionChanged: noop }, CloudStorage: { getItem: (k, cb) => cb && cb(null, ""), setItem: (k, v, cb) => cb && cb(null, true) } }, { get: (t, k) => (k in t ? t[k] : noop) }) };`;
 const c1 = await mk(); const p1 = await c1.newPage(); await p1.addInitScript("window.__demoMine = " + JSON.stringify(mine()) + ";"); await p1.goto(`http://localhost:${PORT}/app/`); await p1.waitForTimeout(900);
 const grab = async (a, e = {}) => p1.evaluate(async ([a, e]) => { try { return await window.__dbg.demo(a, e); } catch (x) { return { ok: false, error: String(x) }; } }, [a, e]);
-const course = await grab("course"); const me = await grab("me"); const vocab = await grab("vocab"); const options = await grab("options"); await c1.close();
+const course = await grab("course"); const me = await grab("me"); const vocab = await grab("vocab"); const options = await grab("options");
+const FXT = mine().topics.find((t) => Array.isArray(t.exercises) && t.exercises.length) || null; const fxTopic = FXT ? await grab("topic", { id: FXT.id }) : null; await c1.close();
 let fails = 0; const check = (name, cond, extra = "") => { if (!cond) fails++; console.log(`   ${cond ? "✅" : "❌"} ${name}${extra ? " — " + extra : ""}`); };
 const open = async (o) => {
   const ctx = await mk(o.w, o.h); const page = await ctx.newPage(); const errs = []; const calls = [];
   page.on("pageerror", (e) => errs.push(e.message.slice(0, 160)));
   await page.route("**/telegram-webhook", async (route) => { let b = {}; try { b = JSON.parse(route.request().postData() || "{}"); } catch (e) {} calls.push(b.action); if (o.onBody) o.onBody(b);
     if (b.action === "me") { const n = calls.filter((x) => x === "me").length; const m = o.me ? o.me(n) : null; if (m) { if (m.hang) return; if (m.abort) return route.abort(); if (m.delay) await new Promise((r) => setTimeout(r, m.delay)); if (m.json) return route.fulfill({ status: m.status || 200, contentType: "application/json", body: JSON.stringify(m.json) }); if (m.status) return route.fulfill({ status: m.status, contentType: "text/html", body: "<html><head><title>502</title></head><body><h1>Bad Gateway</h1><script>alert(1)</scr" + "ipt></body></html>" }); } }
+    if (o.reply) { const x = await o.reply(b); if (x) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(x) }); }
     const r = b.action === "me" ? me : b.action === "course" ? course : b.action === "vocab" ? vocab : b.action === "options" ? options : { ok: true };
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(r) }); });
   await page.addInitScript(`try { if (!sessionStorage.getItem("__once")) { sessionStorage.setItem("__once", "1"); ${o.ls || ""} } } catch (e) {}\n` + (o.noMock ? "" : TG));
@@ -109,4 +111,33 @@ console.log("12. Скрипт Telegram загрузился вовремя");
   await t.page.waitForTimeout(1500); const s = await t.st(); const br = await t.page.evaluate(() => ({ used: !!(window.__tgBridge && window.__tgBridge.used), sdk: !!(window.__tgBridge && window.__tgBridge.sdk) }));
   check("приложение открыто за 1,5 с, работает официальный скрипт, мост не нужен", s.splash === "убрана" && s.text.length > 40 && br.sdk && !br.used, J(br));
   check("ошибок скрипта нет", t.errs.length === 0, J(t.errs)); await t.ctx.close(); }
+
+// ---------- возврат в незаконченное упражнение (01.01.2027)
+if (!fxTopic || !fxTopic.ok) { check("для проверки возврата нужна страница с упражнениями в UX_FIXTURES", false); } else {
+  const nowIso = () => new Date().toISOString(); const POS = { i: 0, ex: 0, item: 3, score: 2 };
+  const withLast = (at) => ({ ...course, last: { id: FXT.id, at } });
+  const topicReply = (extra = {}) => ({ ...fxTopic, progress: { status: "started", pos: { ...POS, at: nowIso() } }, notes: [], ...extra });
+  const view = async (page) => page.evaluate(() => { const a = document.querySelector(".page.active"); return { page: a ? a.id : "-", text: a ? a.innerText.replace(/\n+/g, " | ").slice(0, 200) : "", toast: (document.querySelector(".toast") || {}).textContent || "", input: !!(a && a.querySelector("#ex-next, .opt, .ex-opt, input, textarea, button.option")) }; });
+  console.log("13. Вышла посреди упражнения — при следующем входе приложение возвращает на то же задание");
+  { const t = await open({ reply: (b) => (b.action === "course" ? withLast(nowIso()) : b.action === "topic" ? topicReply() : null) }); await t.page.waitForTimeout(3000); const v = await view(t.page); console.log("   итог:", J(v));
+    check("открыто упражнение, а не главный экран", v.page === "page-study" && /4\s*(из|\/)\s*\d+/.test(v.text), v.text.slice(0, 120));
+    check("подсказка «Продолжаем с того места…»", /Продолжаем с того места/.test(v.toast), v.toast);
+    check("ошибок скрипта нет", t.errs.length === 0, J(t.errs)); await t.ctx.close(); }
+  console.log("14. Пока тема читается, ученик ушел на другую вкладку — его никуда не перебрасывает");
+  { const t = await open({ reply: async (b) => { if (b.action === "course") return withLast(nowIso()); if (b.action === "topic") { await new Promise((r) => setTimeout(r, 2500)); return topicReply(); } return null; } });
+    await t.page.waitForTimeout(1500); await t.page.click('.tab[data-page="progress"]'); await t.page.waitForTimeout(2500); let s = await t.st();
+    check("остался на вкладке «Прогресс»", s.page === "page-progress", s.page);
+    await t.page.click('.tab[data-page="study"]'); await t.page.waitForTimeout(800); const v = await view(t.page);
+    check("на «Учебе» главный экран, в упражнение не перебросило", !/4\s*(из|\/)\s*\d+/.test(v.text) && !/Продолжаем/.test(v.toast) && v.text.length > 40, v.text.slice(0, 80));
+    check("ошибок скрипта нет", t.errs.length === 0, J(t.errs)); await t.ctx.close(); }
+  console.log("15. Место старше трех дней, либо упражнение уже закончено — главный экран");
+  { const t = await open({ reply: (b) => (b.action === "course" ? withLast(new Date(Date.now() - 4 * 864e5).toISOString()) : b.action === "topic" ? topicReply() : null) }); await t.page.waitForTimeout(2500); const v = await view(t.page);
+    check("старое место: главный экран, тему не запрашиваем", !/4\s*(из|\/)\s*\d+/.test(v.text) && !t.calls.includes("topic"), v.text.slice(0, 60)); await t.ctx.close(); }
+  { const t = await open({ reply: (b) => (b.action === "course" ? withLast(nowIso()) : b.action === "topic" ? topicReply({ progress: { status: "started" } }) : null) }); await t.page.waitForTimeout(2500); const v = await view(t.page);
+    check("места нет (упражнение закончено): главный экран", !/4\s*(из|\/)\s*\d+/.test(v.text) && !/Продолжаем/.test(v.toast) && v.text.length > 40, v.text.slice(0, 60));
+    check("ошибок скрипта нет", t.errs.length === 0, J(t.errs)); await t.ctx.close(); }
+  console.log("16. Приложение открыли сразу на другой вкладке — при переходе на «Учебу» не перебрасывает");
+  { const t = await open({ hash: "?page=progress", reply: (b) => (b.action === "course" ? withLast(nowIso()) : b.action === "topic" ? topicReply() : null) }); await t.page.waitForTimeout(2000); await t.page.click('.tab[data-page="study"]'); await t.page.waitForTimeout(1500); const v = await view(t.page);
+    check("главный экран «Учебы», тему не запрашиваем", !/4\s*(из|\/)\s*\d+/.test(v.text) && !t.calls.includes("topic") && v.text.length > 40, v.text.slice(0, 60)); await t.ctx.close(); }
+}
 await browser.close(); console.log(fails ? `\nНЕ ПРОШЛО: ${fails}` : "\nВсе проверки пройдены"); process.exit(fails ? 1 : 0);

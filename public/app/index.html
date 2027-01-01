@@ -1293,16 +1293,25 @@ window.__appMain = function () {
   const roleSet = (r) => { try { localStorage.setItem("role", r); } catch (e) {} };
   const isTeacherMode = () => !!(state.me && state.me.isAdmin) && roleGet() === "teacher";
   function roleBarHtml() { const r = roleGet(); return `<div class="seg track-seg" id="role-seg" style="justify-content:center"><button data-role="teacher" class="${r === "teacher" ? "on" : ""}">👩‍🏫 Учитель</button><button data-role="student" class="${r === "student" ? "on" : ""}">🎓 Ученик</button></div>`; }
-  function bindRoleBar(root) { root.querySelectorAll("#role-seg button").forEach((b) => b.addEventListener("click", () => { haptic(); roleSet(b.dataset.role); tcache.students = null; go("home"); })); }
-  // Вернуть туда, где остановилась до выхода: тема + упражнение + задание (сервер помнит позицию)
+  function bindRoleBar(root) { root.querySelectorAll("#role-seg button").forEach((b) => b.addEventListener("click", () => { haptic(); roleSet(b.dataset.role); tcache.students = null; state.resumed = true; go("home"); })); }
+  // Вернуть туда, где остановилась до выхода: тема + упражнение + задание (Маргарита, 01.01.2027: «включить»).
+  // С 25.11 возврат не срабатывал: флаг state.resumed ставился перед вызовом, и функция сразу выходила.
+  // Один раз за запуск и только с главного экрана «Учебы»: тему читаем в фоне, и если ученик за это время
+  // ушел с главного экрана или на другую вкладку — никуда его не перебрасываем.
   async function resumeLast() {
     const last = state.course && state.course.last; if (!last || state.resumed || isTeacherMode()) return false;
     state.resumed = true;
     if (Date.now() - Date.parse(last.at || 0) > 3 * 24 * 3600 * 1000) return false;
-    await openTopic(last.id);
-    const t = state.topic; if (!t || t.id !== last.id) return false;
-    const pos = bestPos(t.id); if (!pos) return false;
-    const lessons = lessonsOf(t); const i = lessons.findIndex((l) => l.kind === "exercises"); if (i < 0) return false;
+    const atHome = () => !!state.study && state.study.view === "home" && ((document.querySelector(".page.active") || {}).id === "page-study");
+    const r = await api("topic", { id: last.id });
+    if (!r || !r.ok || !r.topic || !atHome()) return false;
+    const t = adaptTypeInput(r.topic);
+    const i = lessonsOf(t).findIndex((l) => l.kind === "exercises"); if (i < 0) return false;
+    const srv = (r.progress && r.progress.pos) || null; const loc = lsGet(posKey(t.id), null);
+    const pos = !loc ? srv : !srv ? loc : Date.parse(loc.at || 0) >= Date.parse(srv.at || 0) ? loc : srv;
+    if (!pos) return false;
+    state.offline = false; state.topic = t; state.topicProgress = r.progress; state.topicNotes = r.notes || [];
+    cacheTopic(t.id, { topic: r.topic, progress: r.progress, notes: r.notes || [] });
     go("exercises", { id: t.id, i, ex: pos.ex || 0, item: pos.item || 0, shown: false, score: pos.score || 0, resumed: true });
     toast("Продолжаем с того места, где остановились");
     return true;
@@ -1362,7 +1371,7 @@ window.__appMain = function () {
   window.addEventListener("pagehide", () => autosave(true));
   function renderStudyHome(root) {
     if (isTeacherMode()) return renderTeacher(root, true);
-    if (!state.resumed && state.course && state.course.last) { state.resumed = true; resumeLast(); }
+    if (!state.resumed && state.course && state.course.last) resumeLast();
     const c = state.course; const [qe, qr, qa] = quoteOfDay();
     const pct = c.total ? Math.round((c.done / c.total) * 100) : 0;
     const cont = lastStartedTopic();
@@ -2777,6 +2786,7 @@ window.__appMain = function () {
   }
   if (NO_LOGIN) { try { applyTheme(); } catch (e) {} showNoLogin(); return; }
   const firstPage = ["vocab", "blitz", "account", "progress", "study"].includes(startPage) ? startPage : "study";
+  if (firstPage !== "study") state.resumed = true; // открыли сразу другую вкладку — в упражнение потом не перебрасываем
   let startedFromCache = false;
   const cachedMe = DEMO ? null : cached("me");
   if (cachedMe && cachedMe.ok) {
