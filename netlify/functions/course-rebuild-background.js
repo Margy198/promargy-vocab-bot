@@ -20,7 +20,7 @@ import { getStore } from "@netlify/blobs";
 import { buildLevel, assembleIndex, parseLevelPage, blocksToMarkdown, buildTopic } from "../lib/course-builder.mjs";
 import { buildTopicDrills } from "../lib/drill-builder.mjs";
 import { normalizeHomework } from "../lib/homework-normalizer.mjs";
-import { STUDENT_NOTION_SEED } from "../lib/student-notion-seed.mjs";
+import { STUDENT_NOTION_SEED, teacherBlock } from "../lib/student-notion-seed.mjs";
 import { mistakesDigest, cardScope, MIST_PAGE_TITLE } from "../lib/mistakes-digest.mjs";
 import { trackIssues, issuesListBlocks, ISSUES_PAGE_TITLE, isUnfixableNote, noteCovers } from "../lib/build-issues.mjs";
 import { PREP_ITEMS_A, PREP_ITEMS_B, COND_ITEMS, GERUND_PREP_ITEMS } from "../../data/grammar-extra.mjs";
@@ -438,9 +438,13 @@ async function exportMistakes(chatId, log) {
       }
       dirty = true;
     }
+    // Блок преподавателя («Итальянский» у Маргариты): задания она делает от имени блока, а слова учит в своем
+    // словаре. Поэтому слова для карточки блока берем из словаря преподавателя — отбор по языку папки сделает cardScope.
+    let donors = [];
+    if (accounts.some((a) => teacherBlock(a))) { try { donors = (await getStore("vocab-bot-admins", { consistency: "strong" }).list()).blobs.map((b) => String(b.key)).filter((id) => !accounts.includes(id)); } catch (e) { donors = []; } }
     const parts = [];
-    for (const acc of accounts) {
-      const mist = await store().get(`mist:${acc}`, { type: "json" });
+    for (const acc of [...accounts, ...donors]) {
+      const mist = donors.includes(acc) ? null : await store().get(`mist:${acc}`, { type: "json" });
       let wrong = {}, vocab = [];
       try { wrong = ((await getStore("vocab-bot-stats", { consistency: "strong" }).get(String(acc), { type: "json" })) || {}).wrong || {}; } catch (e) {}
       try { vocab = (await getStore("vocab-bot-words", { consistency: "strong" }).get(`words:${acc}`, { type: "json" })) || []; } catch (e) {}

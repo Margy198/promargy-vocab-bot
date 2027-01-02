@@ -25,6 +25,16 @@ export const STUDENT_NOTION_SEED = [
   // chatId — выдуманный номер 99XXXXXXXXXX, в Telegram таких учетных записей нет; уведомления
   // о новых заданиях пересылаются преподавателю, а не ученику (он получает их в WhatsApp от Маргариты).
   { chatId: "990000000001", pageId: "4382f2f8690d80ba9f31c7e29632c3f0", name: "Валерий", web: true },
+  // Блок преподавателя (block): отдельная карточка Notion, в которую Маргарита заходит со СВОЕГО аккаунта
+  // (02.01.2027: «заходить в нее с моего аккаунта там где французский и кабинет учителя — чтобы было 3 блока»).
+  // Устроен как веб-ученик: выдуманный номер, свои задания, место и ошибки; Telegram-аккаунта за ним нет.
+  { chatId: "990000000002", pageId: "4492f2f8690d80baaae2c4870c75c5c8", name: "Маргарита итальянский", web: true, block: "Итальянский" },
 ];
 // Веб-ученик по chatId (или null)
 export const webStudent = (id) => STUDENT_NOTION_SEED.find((r) => r.web && String(r.chatId) === String(id)) || null;
+
+// Блоки преподавателя в приложении: «Учитель» — кабинет, свой блок — задания с карточки, к которой привязан
+// ее собственный аккаунт, и блоки из списка выше (block). Открывать блок может только преподаватель.
+export const TEACHER_OWN_BLOCK = "Французский";
+export const teacherBlocks = () => STUDENT_NOTION_SEED.filter((r) => r.web && r.block).map((r) => ({ id: String(r.chatId), label: r.block }));
+export const teacherBlock = (id) => STUDENT_NOTION_SEED.find((r) => r.web && r.block && String(r.chatId) === String(id)) || null;

@@ -24,7 +24,7 @@ import { PREP_ITEMS_A, PREP_ITEMS_B, COND_ITEMS, GERUND_PREP_ITEMS } from "../..
 // Индексы курса и тем по интересам попадают в бандл статически (не зависят от included_files)
 import COURSE_INDEX from "../../data/course/index.mjs";
 import { guideMenu, guideFromCallback, helpMenu, helpFromCallback, say, ONBOARD_HELLO, ONBOARD_DONE, WELCOME, onboardQuestion } from "../lib/guide.mjs";
-import { STUDENT_NOTION_SEED, webStudent } from "../lib/student-notion-seed.mjs";
+import { STUDENT_NOTION_SEED, webStudent, teacherBlock, teacherBlocks, TEACHER_OWN_BLOCK } from "../lib/student-notion-seed.mjs";
 import { buildTopicDrills } from "../lib/drill-builder.mjs";
 import { dropTranslation } from "../lib/course-builder.mjs";
 import { pickDistractors } from "../lib/word-pos.mjs";
@@ -12239,7 +12239,7 @@ async function sendStudentTaskNotice(chatId) {
   const tail = formal ? "Откройте «Учеба → Задания из Notion» в приложении." : "Открой «Учеба → Задания из Notion» в приложении.";
   // Веб-ученик без Telegram: уведомление пересылаем преподавателю, текст готов для WhatsApp
   if (web) {
-    const fwd = `📨 Для «${web.name}» (перешли в WhatsApp):\n\n${head}\n\n${list}\n\nОткрой приложение по своей ссылке — задания уже там.`;
+    const fwd = web.block ? `${web.block}\n\n${head}\n\n${list}\n\nОткрой этот блок на вкладке «Учеба» в приложении.` : `📨 Для «${web.name}» (перешли в WhatsApp):\n\n${head}\n\n${list}\n\nОткрой приложение по своей ссылке — задания уже там.`;
     let ok = false; let ids = null; try { ids = await adminStore().list(); } catch (e) { ids = null; }
     for (const e of (ids && ids.blobs) || []) { try { const r = await tg("sendMessage", { chat_id: e.key, text: fwd }); ok = ok || !!(r && r.ok); } catch (err) { /* следующему */ } }
     return ok;
@@ -12263,7 +12263,7 @@ async function sendPronNotice(chatId) {
   // Веб-ученик без Telegram: пересылаем преподавателю для WhatsApp
   const web = webStudent(chatId);
   if (web) {
-    const fwd = `📨 Для «${web.name}» (перешли в WhatsApp):\n\n${text}`;
+    const fwd = web.block ? `${web.block}\n\n${text}` : `📨 Для «${web.name}» (перешли в WhatsApp):\n\n${text}`;
     let ok = false; let ids = null; try { ids = await adminStore().list(); } catch (e) { ids = null; }
     for (const e of (ids && ids.blobs) || []) { try { const r = await tg("sendMessage", { chat_id: e.key, text: fwd }); ok = ok || !!(r && r.ok); } catch (err) { /* следующему */ } }
     return ok;
@@ -12358,7 +12358,7 @@ async function sendLessonReminder(chatId) {
   }
   // Веб-ученик без Telegram: напоминание пересылаем преподавателю для WhatsApp
   if (web) {
-    const fwd = `📨 Для «${web.name}» (перешли в WhatsApp):\n\n${text}`;
+    const fwd = web.block ? `${web.block}\n\n${text}` : `📨 Для «${web.name}» (перешли в WhatsApp):\n\n${text}`;
     let ok = false; let ids = null; try { ids = await adminStore().list(); } catch (e) { ids = null; }
     for (const e of (ids && ids.blobs) || []) { try { const r = await tg("sendMessage", { chat_id: e.key, text: fwd }); ok = ok || !!(r && r.ok); } catch (err) { /* следующему */ } }
     return ok;
@@ -12993,10 +12993,35 @@ async function appVocabQuiz(chatId, identity, body) {
   };
 }
 
+// Действия приложения, которые в блоке преподавателя выполняются от имени карточки блока: курс, темы, место,
+// ошибки, заметки к темам, синхронизация с Notion. Остальное (словарь, лига, блиц, настройки) остается на ее аккаунте.
+const AS_ACTIONS = new Set(["course", "topic", "posSet", "courseSet", "planMark", "courseTrack", "courseLevel", "courseMistakes", "myMistakes", "homework", "notes", "noteAdd", "noteEdit", "noteDelete", "notionSync", "notionStatus", "aiCheck"]);
+// Блоки преподавателя: учетная запись и привязка страницы заводятся при первом входе преподавателя в приложение,
+// тогда же запускается первая сборка заданий. Возвращает список блоков для переключателя.
+async function ensureTeacherBlocks(by) {
+  const out = [];
+  for (const b of teacherBlocks()) {
+    const w = teacherBlock(b.id); if (!w) continue;
+    try {
+      if (!(await readIdentity(b.id))) await updateIdentity(b.id, (cur) => ({ ...cur, registeredName: w.name, approved: true, via: "block", formal: false, registeredAt: new Date().toISOString() }));
+      if (!(await readStuLink(b.id))) {
+        await courseStore().setJSON(stuKey(b.id, "link"), { pageId: w.pageId, url: `https://www.notion.so/${w.pageId}`, by: "block", at: new Date().toISOString(), seed: true });
+        try { await startStudentSync(b.id, by); } catch (e) { /* соберется при ежечасной синхронизации */ }
+      }
+    } catch (e) { /* блок все равно показываем: привязка повторится при следующем входе */ }
+    out.push(b);
+  }
+  return out;
+}
 async function handleAppApi(body) {
   const user = verifyInitData(body.initData) || verifyAppToken(body.appToken);
   if (!user || !user.id) return appJson({ ok: false, error: "auth" }, 401);
-  const chatId = user.id;
+  // Блок преподавателя (Маргарита, 02.01.2027): со своего аккаунта она открывает задания другой своей карточки
+  // («Итальянский»). Приложение шлет as = номер блока; подмена действует только на действия курса (AS_ACTIONS),
+  // только для преподавателя и только на блоки из списка в student-notion-seed.mjs. Словарь, лига, блиц — ее собственные.
+  const asBlock = body.as != null && body.as !== "" && AS_ACTIONS.has(String(body.action)) ? teacherBlock(String(body.as)) : null;
+  if (body.as != null && body.as !== "" && AS_ACTIONS.has(String(body.action)) && (!asBlock || !(await isAdmin(user.id)))) return appJson({ ok: false, error: "forbidden" }, 403);
+  const chatId = asBlock ? String(asBlock.chatId) : user.id;
   let identityRaw = await readIdentity(chatId);
   // Веб-ученик (без Telegram, вход по постоянной ссылке): учетная запись заводится
   // при первом входе, чтобы его пускал тот же гейт, что и остальных
@@ -13018,7 +13043,9 @@ async function handleAppApi(body) {
     switch (body.action) {
       case "me": {
         const challenge = await getBotConfig("challenge");
-        return appJson({ ok: true, ...(await appProfilePayload(chatId, identity)), challenge: challenge || null, isAdmin: await isAdmin(chatId), recallMode: !!identity.recallMode });
+        const adminNow = await isAdmin(chatId);
+        const blocks = adminNow ? await ensureTeacherBlocks(chatId) : [];
+        return appJson({ ok: true, ...(await appProfilePayload(chatId, identity)), challenge: challenge || null, isAdmin: adminNow, blocks, ownBlock: blocks.length ? TEACHER_OWN_BLOCK : null, recallMode: !!identity.recallMode });
       }
       case "vocab":
         return appJson({ ok: true, ...(await appVocabPayload(chatId)) });

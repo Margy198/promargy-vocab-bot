@@ -214,6 +214,8 @@ window.__tgBridgeInit = function () {
   .folder .t { font-size: 18px; color: var(--text-2); } .folder .pills { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
   .seg { display: flex; gap: 6px; flex-wrap: wrap; }
   .track-seg button { flex: 1; max-width: 180px; }
+  .role3 { flex-wrap: nowrap; gap: 4px; }
+  .role3 button { padding: 8px 4px; font-size: 12px; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .plan-row { margin-top: 10px; padding: 14px 14px; } .plan-row.done { opacity: .7; }
   .pn { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; background: var(--accent-soft); color: var(--text-2); }
   .plk { margin-top: 8px; padding: 10px; border-radius: 12px; background: var(--soft); font-size: 14px; line-height: 1.35; }
@@ -501,12 +503,16 @@ window.__appMain = function () {
   }
   window.addEventListener("online", () => setTimeout(offqFlush, 1200));
 
+  // Блок преподавателя (Маргарита, 02.01.2027): «Итальянский» — вторая ее карточка, открывается с ее же аккаунта.
+  // Пока выбран блок, к запросам добавляется as = номер блока; сервер применяет его только к действиям курса.
+  const asId = () => { let r = ""; try { r = localStorage.getItem("role") || ""; } catch (e) {} return r.indexOf("as:") === 0 ? r.slice(3) : ""; };
+  const withAs = (extra) => { const a = asId(); return a && !(extra && "as" in extra) ? Object.assign({ as: a }, extra || {}) : (extra || {}); };
   async function api(action, extra) {
     if (DEMO) { try { return await demo(action, extra || {}); } catch (e) { return { ok: false, error: "demo", detail: String(e && e.message || e) }; } }
     let r;
-    try { r = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ initData, appToken, action }, extra || {})) }); }
+    try { r = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ initData, appToken, action }, withAs(extra))) }); }
     catch (e) {
-      if (OFFQ_ACTIONS[action]) { offqPush(action, extra); return { ok: false, error: "network", queued: true }; }
+      if (OFFQ_ACTIONS[action]) { offqPush(action, Object.assign({ as: asId() }, extra || {})); return { ok: false, error: "network", queued: true }; }
       return { ok: false, error: "network", detail: String(e && e.message || e) };
     }
     const text = await r.text();
@@ -1122,7 +1128,7 @@ window.__appMain = function () {
 
   // ---------- Кэш на телефоне: мгновенный старт и офлайн-чтение теории ----------
   const uid = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id) || "demo";
-  const ck = (k) => `cache:${uid}:${k}`;
+  const ck = (k) => `cache:${uid}:${k}${k === "course" && asId() ? "@" + asId() : ""}`;
   const cacheGet = (k) => lsGet(ck(k), null);
   const cacheSet = (k, v) => { if (DEMO) return; try { lsSet(ck(k), { at: Date.now(), v }); } catch (e) {} };
   const cached = (k) => { const c = cacheGet(k); return c && c.v ? c.v : null; };
@@ -1292,8 +1298,22 @@ window.__appMain = function () {
   const roleGet = () => { try { return localStorage.getItem("role") || "teacher"; } catch (e) { return "teacher"; } };
   const roleSet = (r) => { try { localStorage.setItem("role", r); } catch (e) {} };
   const isTeacherMode = () => !!(state.me && state.me.isAdmin) && roleGet() === "teacher";
-  function roleBarHtml() { const r = roleGet(); return `<div class="seg track-seg" id="role-seg" style="justify-content:center"><button data-role="teacher" class="${r === "teacher" ? "on" : ""}">👩‍🏫 Учитель</button><button data-role="student" class="${r === "student" ? "on" : ""}">🎓 Ученик</button></div>`; }
-  function bindRoleBar(root) { root.querySelectorAll("#role-seg button").forEach((b) => b.addEventListener("click", () => { haptic(); roleSet(b.dataset.role); tcache.students = null; state.resumed = true; go("home"); })); }
+  // Три блока у преподавателя (02.01.2027): «Учитель» — кабинет, свой блок и блоки других ее карточек (me.blocks).
+  // Без блоков — прежние две кнопки «Учитель / Ученик».
+  function roleBarHtml() {
+    const r = roleGet(); const bl = (state.me && state.me.blocks) || [];
+    const btn = (v, t) => `<button data-role="${esc(v)}" class="${r === v ? "on" : ""}">${esc(t)}</button>`;
+    return `<div class="seg track-seg${bl.length ? " role3" : ""}" id="role-seg" style="justify-content:center">${btn("teacher", "👩‍🏫 Учитель")}${btn("student", bl.length ? (state.me.ownBlock || "🎓 Ученик") : "🎓 Ученик")}${bl.map((x) => btn("as:" + x.id, x.label)).join("")}</div>`;
+  }
+  function bindRoleBar(root) {
+    root.querySelectorAll("#role-seg button").forEach((b) => b.addEventListener("click", () => {
+      haptic(); const was = asId(); roleSet(b.dataset.role); tcache.students = null; state.resumed = true;
+      // другой блок — другие задания: берем его сохраненный курс, а свежий читаем следом
+      if (asId() !== was) { state.course = cached("course"); state.courseError = null; state.topic = null; }
+      go("home");
+      if (!isTeacherMode() && (asId() !== was || !state.course)) loadCourse().then(() => { if (state.study.view === "home" && (document.querySelector(".page.active") || {}).id === "page-study") renderStudy(); });
+    }));
+  }
   // Вернуть туда, где остановилась до выхода: тема + упражнение + задание (Маргарита, 01.01.2027: «включить»).
   // С 25.11 возврат не срабатывал: флаг state.resumed ставился перед вызовом, и функция сразу выходила.
   // Один раз за запуск и только с главного экрана «Учебы»: тему читаем в фоне, и если ученик за это время
@@ -1347,7 +1367,7 @@ window.__appMain = function () {
   // keepalive — запрос доходит, даже если приложение в этот момент закрывают
   function flushPos(closing) {
     const body = savePos.pending; if (!body) return; savePos.pending = null; clearTimeout(savePos.tm);
-    if (closing) { try { fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ initData, appToken, action: "posSet" }, body)), keepalive: true }).catch(() => {}); } catch (e) {} return; }
+    if (closing) { try { fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ initData, appToken, action: "posSet" }, withAs(body))), keepalive: true }).catch(() => {}); } catch (e) {} return; }
     api("posSet", body).catch(() => {});
   }
   // Тренировка «вперемешку»: очередь заданий и счет живут в памяти телефона, чтобы после выхода продолжить с того же задания
@@ -2818,6 +2838,7 @@ window.__appMain = function () {
       }
       startError = "";
       state.me = d; state.gender = d.user.gender; if (!DEMO) cacheSet("me", d);
+      if (asId() && !((d.blocks || []).some((x) => String(x.id) === asId()))) { roleSet("student"); state.course = null; }
       setTimeout(offqFlush, 2000);
       if (startedFromCache) {
         renderProgress(d);

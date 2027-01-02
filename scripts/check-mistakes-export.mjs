@@ -115,4 +115,22 @@ log = await run(accA); check("синхронизация второго акка
 const card3 = "f".repeat(32); N.cards[card3] = "Павел"; N.failCard = true; await course.setJSON(`stu:6001:link`, { pageId: "e".repeat(32), studentPageId: card3 }); await stats.setJSON("6001", { wrong: { hello: 2 } });
 log = await run("6001"); check("название карточки не прочиталось: страницу не пишем, пробуем в следующий раз", !N.calls.includes("POST /pages") && /не прочитала название карточки/.test(log.join("|")) && !(await state(card3)), log.join("|")); N.failCard = false;
 log = await run("6001"); check("со второй попытки страница создана", N.calls.includes("POST /pages") && [...N.pages.values()].some((p) => p.parent === card3 && /hello/.test(JSON.stringify(p.blocks))), N.calls.join(", "));
+
+// ---------- 4. блок преподавателя: задания — от имени блока, слова — из словаря преподавателя, только своего языка
+{
+  const { teacherBlocks } = await import("../netlify/lib/student-notion-seed.mjs");
+  const blk = teacherBlocks()[0]; const card4 = "9".repeat(32), adminId = "4242"; N.cards[card4] = "Маргарита итальянский";
+  check("в списке есть блок преподавателя «Итальянский»", !!blk && /Итальянский/.test(blk.label), JSON.stringify(blk));
+  if (blk) {
+    await mod.__getStore("vocab-bot-admins").setJSON(adminId, { at: "x" });
+    await course.setJSON(`stu:${blk.id}:link`, { pageId: "e".repeat(32), studentPageId: card4 });
+    await course.setJSON(`mist:${blk.id}`, { topics: { it1: { title: "Passato prossimo", at: fresh(0), items: { d1: { ex: 1, q: "Ieri io … al mercato.", key: "sono andata", a: "ho andata", n: 1, at: fresh(0) } }, results: {} } } });
+    await course.setJSON(`mist:${adminId}`, { topics: { fr1: { title: "Французская тема", at: fresh(0), items: { d9: { ex: 1, q: "vrai — …", key: "вре", a: "врэ", n: 1, at: fresh(0) } }, results: {} } } });
+    await stats.setJSON(adminId, { wrong: { affittare: 2, "le chat": 2, hello: 2 } });
+    await wordsS.setJSON(`words:${adminId}`, [{ en: "affittare", ru: "арендовать", topic: "итальянский" }, { en: "le chat", ru: "кошка", topic: "французский" }, { en: "hello", ru: "привет", topic: "travel" }]);
+    log = await run(blk.id); const pg4 = [...N.pages.values()].find((p) => p.parent === card4 && !p.archived); const t4 = pg4 ? JSON.stringify(pg4.blocks) : "";
+    check("страница блока: его ошибка в задании и итальянское слово из словаря преподавателя", /sono andata/.test(t4) && /affittare — арендовать/.test(t4), t4.slice(0, 160));
+    check("французских и английских слов, французских заданий преподавателя на ней нет", !/le chat|hello|vrai/.test(t4));
+  }
+}
 console.log(fails ? `\nНЕ ПРОШЛО: ${fails}` : "\nИтог: все проверки пройдены"); process.exit(fails ? 1 : 0);

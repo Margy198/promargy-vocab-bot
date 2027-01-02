@@ -140,4 +140,31 @@ if (!fxTopic || !fxTopic.ok) { check("для проверки возврата �
   { const t = await open({ hash: "?page=progress", reply: (b) => (b.action === "course" ? withLast(nowIso()) : b.action === "topic" ? topicReply() : null) }); await t.page.waitForTimeout(2000); await t.page.click('.tab[data-page="study"]'); await t.page.waitForTimeout(1500); const v = await view(t.page);
     check("главный экран «Учебы», тему не запрашиваем", !/4\s*(из|\/)\s*\d+/.test(v.text) && !t.calls.includes("topic") && v.text.length > 40, v.text.slice(0, 60)); await t.ctx.close(); }
 }
+
+// ---------- три блока преподавателя: Учитель / Французский / Итальянский (02.01.2027)
+{
+  const BLK = { id: "990000000002", label: "Итальянский" }; const bodies = [];
+  const meT = { ...me, isAdmin: true, blocks: [BLK], ownBlock: "Французский" };
+  const itCourse = { ...course, last: null, __it: true };
+  const reply = (b) => (b.action === "me" ? meT : b.action === "course" ? (b.as === BLK.id ? itCourse : course) : null);
+  const bar = async (page) => page.evaluate(() => { const g = document.querySelector("#page-study #role-seg"); if (!g) return null; const bs = [...g.querySelectorAll("button")]; return { labels: bs.map((x) => x.textContent), on: bs.findIndex((x) => x.classList.contains("on")), fits: g.scrollWidth <= g.clientWidth + 1, oneLine: bs.every((x) => x.offsetHeight < 44), w: g.clientWidth, cut: bs.some((x) => x.scrollWidth > x.clientWidth + 1) }; });
+  for (const [w, h] of [[390, 700], [375, 600]]) {
+    console.log(`17. Три блока у преподавателя, экран ${w}x${h}`);
+    const t = await open({ w, h, ls: 'localStorage.setItem("role", "student");', onBody: (b) => bodies.push({ action: b.action, as: b.as || "" }), reply }); await t.page.waitForTimeout(2200);
+    let b = await bar(t.page); console.log("   переключатель:", J(b));
+    check("три кнопки: Учитель, Французский, Итальянский; выбран свой блок", !!b && b.labels.length === 3 && /Учитель/.test(b.labels[0]) && /Французский/.test(b.labels[1]) && /Итальянский/.test(b.labels[2]) && b.on === 1, J(b));
+    check("кнопки помещаются в одну строку и не обрезаны", !!b && b.fits && b.oneLine && !b.cut, J(b));
+    bodies.length = 0; await t.page.click('#page-study #role-seg button[data-role="as:990000000002"]'); await t.page.waitForTimeout(1500); b = await bar(t.page);
+    check("нажала «Итальянский»: курс запрошен от имени блока, кнопка выбрана", bodies.some((x) => x.action === "course" && x.as === BLK.id) && !!b && b.on === 2, J(bodies.slice(0, 4)));
+    const ck = await t.page.evaluate(() => Object.keys(localStorage).filter((k) => /:course/.test(k)));
+    check("сохраненный курс у блока свой, отдельно от французского", ck.some((k) => /course@990000000002$/.test(k)) && ck.some((k) => /:course$/.test(k)), J(ck));
+    bodies.length = 0; await t.page.click('#page-study #role-seg button[data-role="student"]'); await t.page.waitForTimeout(1500);
+    check("обратно во «Французский»: курс запрошен уже без блока", bodies.some((x) => x.action === "course" && !x.as) && !bodies.some((x) => x.action === "course" && x.as), J(bodies.slice(0, 4)));
+    await t.page.click('#page-study #role-seg button[data-role="teacher"]'); await t.page.waitForTimeout(1200); const s = await t.st();
+    check("«Учитель» открывает кабинет, ошибок скрипта нет", /Кабинет|ученик/i.test(s.text) && t.errs.length === 0, s.text.slice(0, 80) + " " + J(t.errs)); await t.ctx.close();
+  }
+  console.log("18. У обычного ученика переключателя нет, as в запросах не уходит");
+  { const seen = []; const t = await open({ onBody: (b) => seen.push(b.as || "") }); await t.page.waitForTimeout(2000); const b = await bar(t.page);
+    check("переключателя нет, запросы без as", b === null && seen.every((x) => !x), J(b)); await t.ctx.close(); }
+}
 await browser.close(); console.log(fails ? `\nНЕ ПРОШЛО: ${fails}` : "\nВсе проверки пройдены"); process.exit(fails ? 1 : 0);
